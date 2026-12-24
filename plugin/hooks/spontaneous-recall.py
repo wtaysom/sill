@@ -11,7 +11,8 @@ Queries two sources:
 1. sill (hybrid_recall / fast_recall) - semantic memories via vector + full-text search.
    A typed message over 2,000 characters is recalled for passage by passage
    (_recall_passages.py); anything shorter through recall_core.fused_recall(),
-   which also looks up each rare name in the message by itself.
+   which also looks up each rare name in the message by itself. A phrase the
+   person put in quotation marks is looked up alone too (_recall_phrases.py).
 2. episodic-memory (optional) - conversation history via keyword search
    Enabled only when SILL_EPISODIC_MEMORY_PATH is set and the CLI exists.
 
@@ -40,6 +41,11 @@ try:  # recall for a long message, passage by passage (same rule)
     import _recall_passages as recall_passages
 except Exception:
     recall_passages = None
+
+try:  # a phrase in quotation marks, looked up by itself (same rule)
+    import _recall_phrases as recall_phrases
+except Exception:
+    recall_phrases = None
 
 # The shipped hook command has a 45-second host timeout. Reserve five
 # seconds for process startup and cleanup, result formatting and delivery.
@@ -70,8 +76,9 @@ MAX_MEMORIES = _env_int("SILL_RECALL_MAX_MEMORIES", 5, 50)
 MAX_CONVERSATIONS = _env_int("SILL_RECALL_MAX_CONVERSATIONS", 2, 50)
 MIN_QUERY_LENGTH = _env_int("SILL_RECALL_MIN_QUERY_LENGTH", 20, 10_000)
 FAST_MIN_SCORE = _store.recall_min_similarity()
-# A rare name in a message is also looked up by itself. Zero turns that off.
+# A name, or a phrase in quotation marks, is also looked up by itself. Zero turns either off.
 NAME_LOOKUPS = _env_int("SILL_RECALL_NAME_LOOKUPS", 6, 6)
+QUOTED_LOOKUPS = _env_int("SILL_RECALL_QUOTED_LOOKUPS", 4, 4)
 # Capitalised words that are not worth a lookup in this store: the person's own name, the
 # name they gave their instance. Commas or spaces between them; case does not matter.
 COMMON_NAMES = tuple(word for word in re.split(r"[,\s]+", os.environ.get("SILL_RECALL_COMMON_NAMES", "")) if word)
@@ -169,7 +176,7 @@ def _snippet_terms(row, keywords, content=''):
 
 
 def _lookup(kind, deadline, literal=False):
-    """recall_core.word_rows for one name, bound to the retrieval
+    """recall_core.word_rows for one name or one quoted phrase, bound to the retrieval
     deadline: it waits NAME_SECONDS at most, less when the window has less left, and is
     not started at all once the window has closed. These lookups are an extra. Whoever
     calls this catches its failure and shows recall's own rows as they were, so the
@@ -187,6 +194,29 @@ def _lookup(kind, deadline, literal=False):
     return words
 
 
+def _with_quoted_phrases(rows, prompt, deadline):
+    """The rows, and after them what a phrase the person put in quotation marks points to.
+
+    Only for a prompt a person typed, and only inside the retrieval window. Whatever
+    goes wrong here, a store that could not answer the lookup included, the rows come
+    back as they were: recall did answer, and that is not to be reported as a failure.
+    """
+    if recall_phrases is None or QUOTED_LOOKUPS <= 0 or deadline - time.monotonic() <= 0:
+        return rows
+    try:
+        if not typed_by_a_person(own_words(prompt)):
+            return rows
+        extra = recall_phrases.quoted_rows(
+            typed_body(prompt), _lookup('Quoted-phrase', deadline, literal=True),
+            shown=[row.get('id') for row in rows], lookups=QUOTED_LOOKUPS)
+        if extra:
+            log(f"Quoted phrases: {len(extra)} memories for {sorted({row['name'] for row in extra})}")
+        return rows + extra
+    except Exception as exc:
+        log(f'Quoted-phrase lookup error: {type(exc).__name__}')
+        return rows
+
+
 # Retrieval and ranking belong to the shared core; hooks select and display.
 def query_memories_vector(prompt, keywords=None):
     """Recall for the prompt: passage by passage when it is long, else fused_recall().
@@ -194,8 +224,9 @@ def query_memories_vector(prompt, keywords=None):
     fused_recall() reads the first 500 characters of a message and eight keywords,
     which is most of a short message and little of a long one. If the passage
     module is missing or finds nothing, the opening of the message is still asked.
-    fused_recall() also looks up each rare name in the message by itself; every such
-    lookup shares the one retrieval deadline below.
+    fused_recall() also looks up each rare name in the message by itself, and a
+    phrase in quotation marks is looked up alone here, for a short message and a long
+    one alike; every such lookup shares the one retrieval deadline below.
     None means the store could not answer.
     """
     if MAX_MEMORIES <= 0:
@@ -223,6 +254,7 @@ def query_memories_vector(prompt, keywords=None):
             named = sorted({row['name'] for row in rows if row.get('name')})
             if named:
                 log(f"Names: {sum(1 for row in rows if row.get('name'))} memories for {named}")
+        rows = _with_quoted_phrases(rows, prompt, deadline)
         contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
         return [dict(row, content=core.focus_snippet(
                     contents.get(row['id'], row['content']),

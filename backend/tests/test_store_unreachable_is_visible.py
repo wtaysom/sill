@@ -92,7 +92,7 @@ def test_access_tracking_leaves_time_to_emit_both_sources(recall_hook):
     assert snippet in context
 
 
-# --- a name looked up by itself ----------------------------------------------------------
+# --- a name or a quoted phrase looked up by itself ---------------------------------------
 #
 # These lookups are extras. They share the one retrieval window, so they never lengthen
 # the hook's worst case, never turn an answered recall into a failed one, and never hide
@@ -100,6 +100,7 @@ def test_access_tracking_leaves_time_to_emit_both_sources(recall_hook):
 # only the child process is replaced (the `words` stage of the recall_hook fixture).
 
 NAMED_PROMPT = 'Ambrose Fenn called it hedgerow arithmetic when the harbour ledgers were sold'
+PHRASE_PROMPT = 'she called it "hedgerow arithmetic" when the harbour ledgers were sold'
 HELD_ROW = json.dumps(dict(id="5a1e0f6c-0000-4000-8000-000000000009", type="episodic", score=.44, matches=1,
                            importance=.8, content="Ambrose Fenn kept the hedgerow arithmetic in the mill ledger"))
 
@@ -108,6 +109,9 @@ HELD_ROW = json.dumps(dict(id="5a1e0f6c-0000-4000-8000-000000000009", type="epis
     pytest.param(NAMED_PROMPT, 14, 1, id="name-one-second-left"),
     pytest.param(NAMED_PROMPT, 12, 3, id="name-three-seconds-left"),
     pytest.param(NAMED_PROMPT, 3, 4, id="name-its-own-limit"),
+    pytest.param(PHRASE_PROMPT, 14, 1, id="phrase-one-second-left"),
+    pytest.param(PHRASE_PROMPT, 12, 3, id="phrase-three-seconds-left"),
+    pytest.param(PHRASE_PROMPT, 3, 4, id="phrase-its-own-limit"),
 ])
 def test_slow_lookups_wait_only_what_the_retrieval_window_has_left(recall_hook, tmp_path, prompt, store, left):
     payload, calls = recall_hook(
@@ -157,3 +161,15 @@ def test_a_healthy_store_shows_what_the_name_brought(recall_hook, tmp_path):
     log = (tmp_path / "spontaneous-recall.log").read_text()
     assert "error" not in log.lower() and "could not complete" not in log
 
+
+def test_a_healthy_store_shows_what_the_phrase_brought_after_recalls_own(recall_hook, tmp_path):
+    memory = json.dumps(dict(id="7e40b444-12ba-40a5-9215-cc1340bbbe25", type="semantic", score=.5,
+                             importance=.2, content="The cedar meadow has three survey plots"))
+    payload, calls = recall_hook(prompt=PHRASE_PROMPT, word_rows=HELD_ROW,
+                                 store_response=subprocess.CompletedProcess([], 0, memory, ""))
+    context = payload["hookSpecificOutput"]["additionalContext"]
+    assert context.index("The cedar meadow has three survey plots") < context.index("kept the hedgerow arithmetic")
+    assert 'on="hedgerow arithmetic"' in context
+    assert len(calls["words"]) == 1
+    log = (tmp_path / "spontaneous-recall.log").read_text()
+    assert "error" not in log.lower() and "could not complete" not in log
