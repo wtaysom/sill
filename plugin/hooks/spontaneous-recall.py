@@ -42,10 +42,12 @@ try:  # recall for a long message, passage by passage (same rule)
 except Exception:
     recall_passages = None
 
+_phrases_fault = None
 try:  # a phrase in quotation marks, looked up by itself (same rule)
     import _recall_phrases as recall_phrases
-except Exception:
+except Exception as exc:
     recall_phrases = None
+    _phrases_fault = type(exc).__name__  # for the log, not yet defined here: see _with_quoted_phrases()
 
 # The shipped hook command has a 45-second host timeout. Reserve five
 # seconds for process startup and cleanup, result formatting and delivery.
@@ -200,8 +202,20 @@ def _with_quoted_phrases(rows, prompt, deadline):
     Only for a prompt a person typed, and only inside the retrieval window. Whatever
     goes wrong here, a store that could not answer the lookup included, the rows come
     back as they were: recall did answer, and that is not to be reported as a failure.
+
+    A phrase module that would not import is said in the log, by the kind of its fault,
+    the first time the lookup is wanted. Without that line the lookup is off for good
+    and the log reads as it does for a message with no quoted phrase.
     """
-    if recall_phrases is None or QUOTED_LOOKUPS <= 0 or deadline - time.monotonic() <= 0:
+    global _phrases_fault
+    if QUOTED_LOOKUPS <= 0:
+        return rows
+    if recall_phrases is None:
+        if _phrases_fault:
+            log(f'Quoted-phrase module not loaded: {_phrases_fault}')
+            _phrases_fault = None
+        return rows
+    if deadline - time.monotonic() <= 0:
         return rows
     try:
         if not typed_by_a_person(own_words(prompt)):

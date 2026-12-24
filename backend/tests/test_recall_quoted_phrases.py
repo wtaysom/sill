@@ -12,6 +12,7 @@ The gate was set on one person's store with one embedding model. Invented text
 here. No database and no subprocess: see the prompt_hook fixture in conftest.py.
 """
 import json
+import sys
 import time
 import types
 
@@ -251,11 +252,35 @@ def test_a_fault_in_the_phrase_module_itself_is_not_a_store_failure(prompt_hook,
     assert "Quoted-phrase lookup error: RecallUnavailable" in log and "Recall store unavailable" not in log
 
 
-def test_without_the_phrase_module_recall_is_as_it_was(prompt_hook, monkeypatch):
+@pytest.mark.parametrize("body, kind", [
+    pytest.param("import a_module_nobody_wrote\n", "ModuleNotFoundError", id="an-import-of-its-own-fails"),
+    pytest.param("def extract_quoted_phrases(:\n", "SyntaxError", id="the-file-does-not-parse"),
+])
+def test_without_the_phrase_module_recall_is_as_it_was_and_the_log_says_why(prompt_hook, monkeypatch, tmp_path,
+                                                                            body, kind):
+    """The hook imports the phrase module inside a try, so a fault in that file, or in the
+    passage module it imports, cannot break a prompt. It used to do so without a word: the
+    lookup was off for good, and the log read as it does for a message with no quoted phrase."""
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "_recall_phrases.py").write_text(body)
+    monkeypatch.syspath_prepend(str(broken))            # found before the real one,
+    monkeypatch.delitem(sys.modules, "_recall_phrases")  # and imported afresh by the hook
     hook, asked = wired(prompt_hook, monkeypatch)
-    hook.recall_phrases = None
-    assert [row["id"] for row in hook.query_memories_vector(MESSAGE)] == [ROW["id"]]
+    assert hook.recall_phrases is None
+    for _ in range(2):
+        assert [row["id"] for row in hook.query_memories_vector(MESSAGE)] == [ROW["id"]]
     assert asked == []
+    log = prompt_hook.log_dir / LOG
+    said = lambda: log.read_text().count(f"Quoted-phrase module not loaded: {kind}") if log.exists() else 0
+    assert said() == 1                                  # once, however often the lookup is wanted
+    assert "Recall store unavailable" not in log.read_text()
+    # Turned off, the lookup is not wanted, and the module it would have used is not news.
+    monkeypatch.setenv("SILL_RECALL_QUOTED_LOOKUPS", "0")
+    off, _ = wired(prompt_hook, monkeypatch)
+    assert off.recall_phrases is None
+    assert [row["id"] for row in off.query_memories_vector(MESSAGE)] == [ROW["id"]]
+    assert said() == 1
 
 
 def test_a_phrase_is_asked_letter_for_letter_and_a_name_is_not(prompt_hook, monkeypatch):
