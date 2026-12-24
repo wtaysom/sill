@@ -584,8 +584,9 @@ def _stable_project(raw: str) -> str:
     return raw
 
 
+_cwd = input_data.get("cwd")    # a payload field of the wrong type is no project, not a traceback
 _project = _stable_project(os.environ.get("CLAUDE_PROJECT_DIR")
-                           or input_data.get("cwd") or os.getcwd())
+                           or (_cwd if isinstance(_cwd, str) else "") or os.getcwd())
 _sid = hook_session_id(input_data, env=os.environ)
 # The Claude desktop app puts notes of its own in front of what a person typed
 # (<system-reminder> blocks: a session started from a card, the list of linked sessions).
