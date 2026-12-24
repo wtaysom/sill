@@ -10,7 +10,9 @@ This hook handles the "Recall" step by injecting relevant memories.
 Queries two sources:
 1. sill (hybrid_recall / fast_recall) - semantic memories via vector + full-text search.
    A typed message over 2,000 characters is recalled for passage by passage
-   (_recall_passages.py); anything shorter through recall_core.fused_recall().
+   (_recall_passages.py); anything shorter through recall_core.fused_recall(),
+   which also looks up each rare name in the message by itself. A phrase the
+   person put in quotation marks is looked up alone too (_recall_phrases.py).
 2. episodic-memory (optional) - conversation history via keyword search
    Enabled only when SILL_EPISODIC_MEMORY_PATH is set and the CLI exists.
 
@@ -39,6 +41,13 @@ try:  # recall for a long message, passage by passage (same rule)
     import _recall_passages as recall_passages
 except Exception:
     recall_passages = None
+
+_phrases_fault = None
+try:  # a phrase in quotation marks, looked up by itself (same rule)
+    import _recall_phrases as recall_phrases
+except Exception as exc:
+    recall_phrases = None
+    _phrases_fault = type(exc).__name__  # for the log, not yet defined here: see _with_quoted_phrases()
 
 # The shipped hook command has a 45-second host timeout. Reserve five
 # seconds for process startup and cleanup, result formatting and delivery.
@@ -69,6 +78,12 @@ MAX_MEMORIES = _env_int("SILL_RECALL_MAX_MEMORIES", 5, 50)
 MAX_CONVERSATIONS = _env_int("SILL_RECALL_MAX_CONVERSATIONS", 2, 50)
 MIN_QUERY_LENGTH = _env_int("SILL_RECALL_MIN_QUERY_LENGTH", 20, 10_000)
 FAST_MIN_SCORE = _store.recall_min_similarity()
+# A name, or a phrase in quotation marks, is also looked up by itself. Zero turns either off.
+NAME_LOOKUPS = _env_int("SILL_RECALL_NAME_LOOKUPS", 6, 6)
+QUOTED_LOOKUPS = _env_int("SILL_RECALL_QUOTED_LOOKUPS", 4, 4)
+# Capitalised words that are not worth a lookup in this store: the person's own name, the
+# name they gave their instance. Commas or spaces between them; case does not matter.
+COMMON_NAMES = tuple(word for word in re.split(r"[,\s]+", os.environ.get("SILL_RECALL_COMMON_NAMES", "")) if word)
 
 # Quiet mode hides the visible result list. The time header, failure warning,
 # and model context still appear.
@@ -150,11 +165,71 @@ def _passage_rows(prompt, deadline):
         return []
 
 
-def _snippet_terms(row, keywords):
-    """The words a memory is excerpted around: those of the passage it was recalled
+def _snippet_terms(row, keywords, content=''):
+    """The words a memory is excerpted around: the name or phrase that brought it (whole
+    when the memory holds it so, else word by word), those of the passage it was recalled
     for, or else the message's own keywords."""
+    name = row.get('name')
+    if isinstance(name, str) and name.strip():
+        whole = name.strip().lower() in re.sub(r"\s+", " ", content or "").lower()
+        return [name.strip()] if whole else name.split()
     passage = row.get('passage_text')
     return core.extract_keywords(passage) if passage else (keywords or [])
+
+
+def _lookup(kind, deadline, literal=False):
+    """recall_core.word_rows for one name or one quoted phrase, bound to the retrieval
+    deadline: it waits NAME_SECONDS at most, less when the window has less left, and is
+    not started at all once the window has closed. These lookups are an extra. Whoever
+    calls this catches its failure and shows recall's own rows as they were, so the
+    failure is logged here, by kind, and as something other than a store that could
+    not answer."""
+    def words(name, context=''):
+        try:
+            return core.word_rows(name, context, timeout=core.NAME_SECONDS, deadline=deadline, literal=literal)
+        except core.RecallUnavailable:
+            log(f'{kind} lookup could not complete')
+            raise
+        except Exception as exc:
+            log(f'{kind} lookup error: {type(exc).__name__}')
+            raise
+    return words
+
+
+def _with_quoted_phrases(rows, prompt, deadline):
+    """The rows, and after them what a phrase the person put in quotation marks points to.
+
+    Only for a prompt a person typed, and only inside the retrieval window. Whatever
+    goes wrong here, a store that could not answer the lookup included, the rows come
+    back as they were: recall did answer, and that is not to be reported as a failure.
+
+    A phrase module that would not import is said in the log, by the kind of its fault,
+    the first time the lookup is wanted. Without that line the lookup is off for good
+    and the log reads as it does for a message with no quoted phrase.
+    """
+    global _phrases_fault
+    if QUOTED_LOOKUPS <= 0:
+        return rows
+    if recall_phrases is None:
+        if _phrases_fault:
+            log(f'Quoted-phrase module not loaded: {_phrases_fault}')
+            _phrases_fault = None
+        return rows
+    if deadline - time.monotonic() <= 0:
+        return rows
+    try:
+        body = typed_text(own_words(prompt))
+        if body is None:
+            return rows
+        extra = recall_phrases.quoted_rows(
+            body, _lookup('Quoted-phrase', deadline, literal=True),
+            shown=[row.get('id') for row in rows], lookups=QUOTED_LOOKUPS)
+        if extra:
+            log(f"Quoted phrases matched: {len({row['name'] for row in extra})}")
+        return rows + extra
+    except Exception as exc:
+        log(f'Quoted-phrase lookup error: {type(exc).__name__}')
+        return rows
 
 
 # Retrieval and ranking belong to the shared core; hooks select and display.
@@ -164,6 +239,9 @@ def query_memories_vector(prompt, keywords=None):
     fused_recall() reads the first 500 characters of a message and eight keywords,
     which is most of a short message and little of a long one. If the passage
     module is missing or finds nothing, the opening of the message is still asked.
+    fused_recall() also looks up each rare name in the message by itself, and a
+    phrase in quotation marks is looked up alone here, for a short message and a long
+    one alike; every such lookup shares the one retrieval deadline below.
     None means the store could not answer.
     """
     if MAX_MEMORIES <= 0:
@@ -183,15 +261,36 @@ def query_memories_vector(prompt, keywords=None):
                 return []
             if not rows:
                 log('Passage recall found nothing; asking with the opening of the message')
-        if not rows:
+        if rows:
+            ordinary_rows = rows
+        else:
+            # Save the original ranking too. A name can displace its last row.
+            ordinary_rows = []
             rows = core.fused_recall(prompt, core.previous_turn(input_data.get('transcript_path', '')),
                 keywords=keywords, limit=MAX_MEMORIES, fast_min_similarity=FAST_MIN_SCORE,
-                deadline=deadline)[:MAX_MEMORIES]
-        contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
-        return [dict(row, content=core.focus_snippet(contents.get(row['id'],row['content']), _snippet_terms(row, keywords))) for row in rows]
+                deadline=deadline, words=_lookup('Name', deadline) if NAME_LOOKUPS else None,
+                name_lookups=NAME_LOOKUPS, common_names=COMMON_NAMES, log=log,
+                ordinary_rows=ordinary_rows)[:MAX_MEMORIES]
+            named = {row['name'] for row in rows if row.get('name')}
+            if named:
+                log(f"Names matched: {len(named)}")
+        rows = _with_quoted_phrases(rows, prompt, deadline)
     except core.RecallUnavailable:
         log('Recall store unavailable')
         return None
+    try:
+        contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
+    except Exception as exc:
+        # Even a decoding error in an extra row must leave ordinary recall intact.
+        source = "ordinary recall" if ordinary_rows else "name and phrase"
+        log(f'Full content fetch failed ({type(exc).__name__}). Using {source} previews.')
+        rows, contents = ordinary_rows or rows, {}
+    results = []
+    for row in rows:
+        content = contents.get(row['id'], row['content'])
+        terms = _snippet_terms(row, keywords, content)
+        results.append(dict(row, content=core.focus_snippet(content, terms)))
+    return results
 
 
 extract_keywords = core.extract_keywords
@@ -282,8 +381,11 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
             log(f"Recalled IDs: {ids}")
 
         by_passage = any(mem.get('passage_text') for mem in memories)
+        by_name = any(mem.get('name') for mem in memories)
         lines.append("[SPONTANEOUS RECALL] Relevant memories"
-                     + (" (long message; on= is the part each was recalled for):" if by_passage else ":"))
+                     + (" (long message; on= is the part, the name or the phrase each was recalled for):"
+                        if by_passage else
+                        " (on= is the name or the phrase a memory was looked up for):" if by_name else ":"))
         for i, mem in enumerate(memories, 1):
             content = mem['content'].replace('\n', ' ')
             sim = f"{mem['score']:.4f}" if isinstance(mem.get('score'), (int,float)) else '?'
@@ -297,7 +399,9 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
             ref = (mem.get('ref') or '').strip()
             src = f" src={ref}" if ref else ""
             src += "".join(f" {key}={mem[key]}" for key in ("speaker", "production", "source_store", "force") if mem.get(key))
-            if mem.get('passage_text'):
+            if mem.get('name'):         # a name or a quoted phrase that brought the memory
+                src += f' on="{_passage_hint(mem["name"])}"'
+            elif mem.get('passage_text'):
                 src += f' on="{_passage_hint(mem["passage_text"])}"'
             lines.append(f"  {i}. [{mem['type']}, score={sim}, imp={imp}, id={mid}{src}] {content}")
 
@@ -506,7 +610,7 @@ def build_time_header(session_id: str, project: str, *, typed: bool = True,
 # Main execution
 try:
     input_data = json.load(sys.stdin)
-except json.JSONDecodeError:
+except (ValueError, RecursionError):
     sys.exit(0)
 if not isinstance(input_data, dict):
     # Valid JSON that isn't an object (e.g. a bare array) is exactly as
@@ -584,8 +688,9 @@ def _stable_project(raw: str) -> str:
     return raw
 
 
+_cwd = input_data.get("cwd")    # a payload field of the wrong type is no project, not a traceback
 _project = _stable_project(os.environ.get("CLAUDE_PROJECT_DIR")
-                           or input_data.get("cwd") or os.getcwd())
+                           or (_cwd if isinstance(_cwd, str) else "") or os.getcwd())
 _sid = hook_session_id(input_data, env=os.environ)
 # The Claude desktop app puts notes of its own in front of what a person typed
 # (<system-reminder> blocks: a session started from a card, the list of linked sessions).

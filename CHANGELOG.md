@@ -5,8 +5,46 @@ All notable changes to Sill are recorded here. Format loosely follows
 
 ## Unreleased
 
+### Added
+
+- **Separate searches for names and quoted phrases.** A memory can
+  mention someone you name without containing the other words in your
+  message. Full-text search could miss that memory, and similarity
+  search might miss it too.
+
+  The prompt hook now searches separately for names in messages of up
+  to 2,000 characters and for short phrases in double quotation marks
+  in both short and long typed messages. The `on="..."` label shows
+  the term that matched. With room for at least two results, the hook
+  reserves one place for the best qualifying name match. With a limit
+  of one, it searches for names only if ordinary recall found nothing.
+  Quoted phrases can add up to three more memories.
+
+  These searches share the usual 15-second retrieval budget. The hook
+  skips them if every ordinary search fails. You can adjust them with
+  `SILL_RECALL_NAME_LOOKUPS`, `SILL_RECALL_QUOTED_LOOKUPS` and
+  `SILL_RECALL_COMMON_NAMES`. The match thresholds were chosen using
+  one person's memories and one embedding model. Their effectiveness
+  elsewhere is unknown. See [Hooks](docs/hooks.md#spontaneous-recall).
+
 ### Fixed
 
+- **The prompt hook handles an invalid working directory.** If
+  `CLAUDE_PROJECT_DIR` is unset and the prompt supplies a non-string
+  `cwd`, the hook now uses its own working directory instead of
+  crashing. No harness is known to send such a payload.
+- **Malformed input no longer interrupts a prompt.** The hook exits
+  quietly if a payload exceeds the JSON decoder's nesting or integer
+  limits. It skips transcript text blocks whose text isn't a string.
+- **Recall survives a failed fetch of full memory text.** The hook
+  restores the ordinary previews or, if there were none, keeps the
+  name and phrase previews. A Unicode line separator inside a memory
+  no longer splits a JSON row.
+- **Recall recognises nested pastes.** When a request follows a tagged
+  paste, passage recall treats the paste as reference material. The
+  hook still reads a request inside a whole-message wrapper, even if
+  the app adds a reminder after it. A paste cut off at 200,000
+  characters supplies no quoted phrases.
 - **Recall for messages over 2,000 characters.** The prompt hook skipped
   recall for any prompt that long. The guard was against a big paste timing
   out the embedder, but a query is cut to 1,000 characters before it is

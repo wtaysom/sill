@@ -53,6 +53,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
+from _harness import PASTE_TAG, tagged_blocks
 from _store import core
 
 PASSAGE_CALLS = 24     # database calls for one message, core.MAX_WORKERS of them at a time
@@ -66,8 +67,6 @@ NAMES = "\x01"         # marks a list-of-names passage inside _plan()
 # A line that opens with one of these and a colon quotes a model. An instance's own
 # christened name is not known here and is not in the list.
 SPEAKER_RE = re.compile(r"^\s*(Assistant|Claude|Codex|ChatGPT|Gemini)\s*:\s*")
-PASTE_OPEN, PASTE_CLOSE, TAG_ROOM = "<pasted_content", "</pasted_content", 300
-TAG_RE = re.compile(r"</?pasted_content[^>\n]{0,200}>")     # bounded: a tag is short
 LEAD_RE = re.compile(r"(\.\.\.|…|:)\s*$")
 STOP = set("the this that these those there then they them what when where which with from have "
            "your you and but for not are was were will would could should can its it's i'm i've "
@@ -100,26 +99,15 @@ def _names(doc: str, n: int) -> list[str]:
 def _take_pastes(text: str) -> tuple[str, list[str]]:
     """(the text with each <pasted_content> block replaced by a blank line, the blocks).
 
-    One pass with str.find. A pattern rescanned to the end of the text for every
-    opening tag that was never closed: 20,000 of them took 39 seconds.
+    Count nested tags in one pass. Rescanning to the end for each unclosed
+    opening tag took 39 seconds on 20,000 of them.
     """
     docs, kept, pos = [], [], 0
-    while True:
-        start = text.find(PASTE_OPEN, pos)
-        if start < 0:
-            break
-        opened = text.find(">", start, start + TAG_ROOM)
-        if opened < 0:                          # not a tag after all: leave it and move on
-            kept.append(text[pos:start + len(PASTE_OPEN)])
-            pos = start + len(PASTE_OPEN)
-            continue
-        close = text.find(PASTE_CLOSE, opened + 1)
-        closed = text.find(">", close, close + TAG_ROOM) if close >= 0 else -1
-        if closed < 0:                          # never closed: the rest stays as it is
-            break
-        kept += [text[pos:start], "\n\n"]
-        docs.append(text[opened + 1:close])
-        pos = closed + 1
+    for opening, closing in tagged_blocks(text, PASTE_TAG):
+        kept += [text[pos:opening.start()], "\n\n"]
+        # A paste can run past MAX_TEXT. Everything up to the cut belongs to it.
+        end, pos = closing.span() if closing else (len(text), len(text))
+        docs.append(text[opening.end():end])
     kept.append(text[pos:])
     return "".join(kept), docs
 
@@ -142,7 +130,7 @@ def split_message(text) -> tuple[list[tuple[str, str]], list[str]]:
         return [], []
     body, docs = _take_pastes(text[:MAX_TEXT])
     kept, block, said = [], [], []
-    for line in TAG_RE.sub("", body).split("\n"):
+    for line in PASTE_TAG.sub("", body).split("\n"):
         if line.lstrip().startswith(">"):
             block.append(line.lstrip()[1:].strip(" \\"))
             continue

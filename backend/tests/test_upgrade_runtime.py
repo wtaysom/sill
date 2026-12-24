@@ -1025,7 +1025,7 @@ def test_open_database_port_is_closed_after_the_backup_and_before_anything_else(
     assert log[copy][-1] == "cp -a /from/. /to/ && chown --reference=/from /to && chmod --reference=/from /to"
     assert "backend_postgres_data:/from:ro" in log[copy] and f"{kept}:/to" in log[copy]
     assert f"kept in the Docker volume {kept}" in result.stdout
-    assert "[0s] db: healthy" in result.stdout
+    assert re.search(r"\[\d+s\] db: healthy", result.stdout)  # the count depends on the runner's speed
     assert "published on 127.0.0.1 only, restarting unless-stopped" in result.stdout
     assert "Upgrade complete" in result.stdout
     # backend/.env already holds what Compose needs before the database is touched.
@@ -1116,7 +1116,7 @@ def test_a_replacement_that_does_not_stay_up_is_stopped_at_once(upgrade, status)
 def test_a_replacement_that_never_becomes_healthy_times_out_and_says_so_while_waiting(upgrade):
     result = run(upgrade, "upgrade.sh", "--no-verify", TEST_DB_OPEN="1", TEST_RECREATED_STATUS="running starting",
                  SILL_INSTALL_WAIT_HEALTHY_S="2")
-    assert "[0s] db: starting" in result.stdout
+    assert re.search(r"\[\d+s\] db: starting", result.stdout)  # the count depends on the runner's speed
     assert "The recreated database was not healthy after 2s (running starting)." in result.stderr
     abandoned(upgrade, result)
 

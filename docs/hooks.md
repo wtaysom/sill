@@ -132,8 +132,9 @@ short one that skips recall itself — also gets a one-line `[TIME]`
 header (wall-clock, plus the gap since your last message), and a
 headless/detached-beat gate silences the whole hook for
 non-interactive `--print` invocations. A typed message over 2,000
-characters is recalled for passage by passage; see "Long messages"
-below.
+characters is split into passages for recall. See *Long messages*
+below. The hook can also search separately for names and short phrases
+in double quotation marks. See *Names and quoted phrases* below.
 
 **When it fires:** `UserPromptSubmit`. Timeout: 45s.
 
@@ -148,8 +149,13 @@ below.
   sidecar (`recall-sidecar-<session>.jsonl` / `-recent.jsonl`,
   consumed by `track-reuse`) and the response-pattern carry-forward
   file (written by `response-patterns`, consumed here) both live. The
-  log holds the first 100 characters of each prompt recalled for, so
-  the hook keeps it readable by its owner only.
+  log includes the keywords of every prompt long enough to be
+  considered, whether or not recall follows. It also includes the
+  first 100 characters of each prompt that triggers recall. The new
+  lookup entries count distinct names and phrases that contributed
+  results. They omit the terms themselves, though those words can
+  still appear in the keywords or prompt opening. Only the owner can
+  read the log.
 - `SILL_DETACHED_BEAT`, `SILL_INTERACTIVE`, `SILL_HEADLESS_TOOL` — the
   headless gate, see below.
 - Ambient, set by Claude Code itself, not by you:
@@ -159,10 +165,13 @@ below.
 
 | Recall setting | Default | Accepted values and effect |
 |---|---:|---|
-| `SILL_RECALL_MAX_MEMORIES` | `5` | Integer from 0 through 50. Zero skips store recall. |
+| `SILL_RECALL_MAX_MEMORIES` | `5` | Integer from 0 through 50. Zero skips store recall. With a positive limit, quoted phrases can add up to three memories beyond it. |
 | `SILL_RECALL_MAX_CONVERSATIONS` | `2` | Integer from 0 through 50. Zero skips the optional conversation search. |
 | `SILL_RECALL_MIN_QUERY_LENGTH` | `20` | Integer from 0 through 10,000. Zero removes the minimum length. The topical keyword check still applies. There is no maximum for a typed message; a prompt over 2,000 characters that nobody typed gets the time header alone. |
 | `SILL_RECALL_MIN_SIMILARITY` | `0.25` | Finite number from 0 through 1. Filters actual query cosine similarity in fast recall, independently of its blended score. Zero disables this filter. Hybrid recall uses its own reciprocal rank fusion scores. |
+| `SILL_RECALL_NAME_LOOKUPS` | `6` | Integer from 0 through 6. Maximum number of separate name searches per message. A full name and its surname count as two searches. Set to zero to disable them. |
+| `SILL_RECALL_QUOTED_LOOKUPS` | `4` | Integer from 0 through 4. Maximum number of quoted phrases to search for per typed message. Matches can add up to three memories beyond `SILL_RECALL_MAX_MEMORIES`. Set to zero to disable phrase searches. |
+| `SILL_RECALL_COMMON_NAMES` | empty | Words to exclude from separate name searches. For example, enter your name or the name of your Sill instance. Separate words with commas or spaces. Matching ignores case. |
 | `SILL_RECALL_QUIET` | off | Set to `1`, `true` or `yes` to hide the displayed result list. The time header, store recall failure notices and model context still appear. |
 
 Invalid numeric values use the defaults. A failed store recall points to
@@ -184,10 +193,20 @@ for passage by passage (`plugin/hooks/_recall_passages.py`). Earlier
 versions skipped recall for any prompt that long. The message is split
 into what you wrote and what you quoted or pasted:
 
-- `<pasted_content>` blocks, `>` lines, and lines that open with an
-  assistant's name and a colon (`Assistant:`, `Claude:`, `Codex:`,
-  `ChatGPT:`, `Gemini:`) are material, not your words. So is an
-  unmarked paste after a short lead such as `Here you go...`.
+- The desktop app can wrap your whole message in `<pasted_content>`.
+  The hook removes that outer pair if only whitespace or app reminders
+  follow its matching closing tag. It also accepts a lone opening tag
+  at the start of a message as a wrapper.
+- Inside the message, the hook treats tagged pastes as reference
+  material, including nested pastes. It reads up to 200,000 characters.
+  If it reaches the end of that text without finding a matching closing
+  tag, it treats everything from the opening tag onward as pasted.
+  A literal `<pasted_content>` in a pasted example can therefore hide
+  a request that follows.
+- Other reference material includes `>` lines, lines that open with
+  an assistant's name and a colon (`Assistant:`, `Claude:`, `Codex:`,
+  `ChatGPT:`, `Gemini:`) and an unmarked paste after a short lead
+  such as `Here you go...`.
 - On a line written `quoted reply — your answer`, the half before the
   spaced dash is what you are answering and rides along with your
   answer. If you never type a spaced dash, this rule does nothing. If
@@ -197,11 +216,12 @@ into what you wrote and what you quoted or pasted:
   contributes its opening, two inner pieces and its names. The names
   you used are asked as a list of their own, by full-text match only.
 
-At most 12 passages and 24 store calls are made, four at a time, inside
-the same 15-second window a short prompt gets. Up to two memories that
-a third of the passages found are shown first, then one per passage in
-turn. Each is tagged `on="..."` with the opening of the passage it was
-recalled for. `SILL_RECALL_MAX_MEMORIES` and
+Passage recall uses at most 12 passages and 24 store calls, four at a
+time, inside the same 15-second window a short prompt gets. The hook
+first shows up to two memories found by at least a third of the
+passages (at least two passages), then one per passage in turn. Each
+is tagged `on="..."` with the opening of the passage that found it.
+`SILL_RECALL_MAX_MEMORIES` and
 `SILL_RECALL_MIN_SIMILARITY` apply as they do to a short prompt. If the
 passages find nothing, the opening of the message is asked the old way.
 A long prompt nobody typed, such as a task notification or a workflow
@@ -216,6 +236,151 @@ takes as many nearest memories as it is asked for as seeds (150 in the
 rating), and Sill's takes five whatever it is asked for. A passage's
 fast lane therefore brings back different candidates here. What carries
 over is how a message is split and how passages share the places shown.
+
+**Names and quoted phrases.** Suppose you ask whether Ambrose Fenn ever
+replaced the mill wheel. A memory about Fenn may say nothing about
+wheels. Ordinary full-text search requires all the search terms it
+retains, so it can miss that memory. The hook also searches for Ambrose
+Fenn separately and ranks the matches by similarity to your message.
+
+The usual minimums apply before either search. By default the prompt
+needs at least 20 characters and three topical keywords. Both
+`What about Ambrose Fenn?` and `What about "hedgerow arithmetic"?`
+are long enough, but each has only two keywords. Neither triggers recall.
+
+**Names.** In messages of up to 2,000 characters, the hook looks for
+capitalised words that occur mid-sentence and never appear in lowercase.
+It can recognise a two-word name even at the start of a sentence. It
+skips several common model and vendor names and any words you list in
+`SILL_RECALL_COMMON_NAMES`.
+
+The hook makes up to six name searches. It may search for both a full
+name and its surname in parallel. It uses the surname results only if
+the full name returns no rows, and labels them with the surname alone,
+such as `on="Fenn"`. It compares each matching memory with the first
+500 characters of your message.
+
+The hook checks where each pair occurs. When two pairs share a surname
+in the same half of a reply, a mid-sentence pair takes precedence over
+one that opens a sentence. In
+`I wrote to Ambrose Fenn. Remind Fenn about the ledger.` the hook
+searches for both pairs and still tries `Fenn` for `Ambrose Fenn`.
+If only sentence-opening pairs share the surname, the first gets the
+fallback. Mentioning either first name again on its own has no effect
+on that choice.
+
+The hook then checks both halves together. If two distinct full names
+still qualify for the same surname, it skips that surname search.
+This happens with two mid-sentence names and also with
+`I wrote to Ambrose Fenn — Remind Fenn about the ledger.`
+
+| Memories matching the name | Minimum cosine similarity |
+|---|---:|
+| 1–5 | 0.27 |
+| 6–20 | 0.35 |
+| More than 20 | Skip the name |
+
+Up to two qualifying memories per name enter the ordinary ranking.
+A match that ordinary recall also found gets a ranking bonus. With
+room for at least two results, the hook reserves one place across all
+names. It gives priority to names found in five or fewer memories,
+then to higher similarity. If the best name match would otherwise be
+missing, it replaces the last result. When ordinary recall is thin,
+name matches can take more than the reserved place. With
+`SILL_RECALL_MAX_MEMORIES=1`, ordinary recall keeps its winner. If it
+finds nothing, the same priority decides which name fills the place.
+
+For messages over 2,000 characters, passage recall still searches for
+names together. If it finds nothing and time remains, the fallback
+search can look up individual names from the opening of the message.
+
+**Quoted phrases.** You might refer to a note by its title, such as
+“hedgerow arithmetic”. In short and long typed messages, the hook
+searches for up to four phrases in straight or curly double quotation
+marks. Each must contain two to six words and 6–90 characters. The
+hook tries to exclude pasted material, quoted replies, URLs, paths,
+filenames and commands. Like passage recall, it reads at most the
+first 200,000 characters.
+
+The hook counts words by spaces, so text without spaces counts as one
+word. It skips a phrase before a spaced dash (` — `) on its line as
+part of the reply you're quoting. A run of prose can span paragraphs.
+Your half of a reply forms a separate run.
+
+The hook skips straight quotations in a run if it counts an odd number
+of straight marks or finds a straight opening mark immediately after
+a letter or digit. It still reads curly quotations. The opening-mark
+check can miss inch marks after a space, as in `9 " wide and 12 " deep`.
+The hook counts straight marks across the whole run, but stops checking
+for misplaced opening marks after 200 marks. With an even count, an
+inch mark beyond that limit cannot invalidate an earlier pair.
+
+A memory can match the phrase as written, ignoring case. If full-text
+search retains at least two terms, a memory containing all those terms
+can also match, even when they appear apart. The hook ranks matches by
+similarity to the surrounding sentence.
+
+If more than five memories match a phrase, the hook skips it. With one
+or two matches, it considers all of them. With three to five, it
+considers only the closest. It discards matches already selected or
+with cosine similarity below 0.27. The hook appends up to three memories
+across all phrases. If the output is too long, it removes these
+additions first.
+
+**Reading the results.** The `on="..."` label shows up to 60 characters
+of the name or phrase that matched. A memory added by a separate search
+shows its cosine similarity as `score`. A memory in the ordinary ranking
+that also matches a name keeps its original score. Fast recall uses a
+blended score and hybrid recall uses rank fusion, so the numbers aren't
+directly comparable.
+
+**Timeouts and failures.** The ordinary memory searches and both kinds
+of lookup share a 15-second retrieval budget. Each additional search
+gets at most four seconds, or whatever time remains if that is shorter.
+If every ordinary search fails, the hook skips the additional searches
+and reports the store failure.
+
+If an individual lookup times out or the database cannot complete it,
+the hook continues with the other results. It logs `Name lookup could
+not complete` or `Quoted-phrase lookup could not complete`. If fetching
+the full text fails, the hook logs `Full content fetch failed` and
+shows the ordinary recall previews in their original order, including
+any result a name displaced. If ordinary recall found nothing, it
+shows the previews from name and phrase searches instead. The log
+says which previews it used.
+
+**Cost.** A message with no eligible names or phrases triggers no
+additional searches. At a limit of one memory, the hook skips name
+searches whenever ordinary recall finds a result. The hook can start
+up to 10 extra lookups, each in its own process. It runs up to six
+name searches, four at a time, followed by up to four phrase searches
+in parallel. On a slow database these lookups can use up to 12 seconds
+of the shared 15-second retrieval budget.
+
+Two database calls have separate time limits. Before printing results,
+the hook fetches the full text in one call (up to 15 seconds). After
+printing, it records which memories it showed in one update (up to 10
+seconds). If ordinary recall finds nothing, an extra match can trigger
+both calls. Both are bounded by the time left in the hook's subprocess
+budget. The host's 45-second timeout is unchanged.
+
+To reduce the wait, lower `SILL_RECALL_NAME_LOOKUPS` or
+`SILL_RECALL_QUOTED_LOOKUPS`. Set either to zero to disable that search.
+
+The case-insensitive phrase search scans the text of every active
+memory. In a test with 5,000 synthetic memories of about 1,300
+characters each and fixed test embeddings, the scan took about 40
+milliseconds. We have no measurement for a large store.
+
+**How reliable are these thresholds?** They were chosen using one
+person's memories and one embedding model. The phrase rule came from
+a single missed match and a handful of follow-up examples. Neither
+rule has been evaluated on another person's store.
+
+The similarity thresholds are fixed. Changing
+`SILL_RECALL_MIN_SIMILARITY` or choosing another embedding profile
+doesn't adjust them. In a smaller store, more names are likely to
+fall below the 20-memory cutoff.
 
 **The `[TIME]` header.** `msg #N this session · <gap> since your last
 message` counts the messages you typed in this session and nothing
@@ -248,7 +413,12 @@ blocks, for a session you started from a card or the list of linked
 sessions): whether you typed the prompt is decided on what follows
 them, and recall is asked with what follows them. When what follows
 them is shorter than `SILL_RECALL_MIN_QUERY_LENGTH`, such as `Yes, try
-it`, the whole prompt is asked as before, note included.
+it`, ordinary recall still uses the whole prompt, note included. Phrase
+searches exclude reminder blocks wherever they appear, including
+nested reminders. A single `<pasted_content>` block around the entire
+message counts as a wrapper. When a request follows a paste, only the
+request supplies quoted phrases, even if the paste contains another
+paste. Passage recall also treats the leading paste as material.
 
 The rule has a cost. A message of your own that opens with `<`, such as
 pasted HTML or XML with nothing before it, is read as machine-written.

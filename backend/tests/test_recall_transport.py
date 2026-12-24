@@ -24,6 +24,15 @@ def test_transport_preserves_content_and_metadata(core, monkeypatch):
     assert core.recall_rows('hybrid', 'test') == [row]
 
 
+def test_full_contents_preserves_a_unicode_line_separator_beyond_the_preview(core, monkeypatch):
+    ids = ['00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002']
+    contents = {ids[0]: 'A parish minute.', ids[1]: 'a' * 501 + '\u2028The mill lease.'}
+    wire = '\n'.join(json.dumps(dict(id=mid, content=body), ensure_ascii=False)
+                     for mid, body in contents.items())
+    monkeypatch.setattr(core, '_run_sql', lambda *a, **kw: wire + '\n')
+    assert core.full_contents(ids) == contents
+
+
 @pytest.mark.parametrize('wire', ['not json', '[]', '{"id": "x"}', '{"score":NaN}'])
 def test_malformed_rows_raise(core, monkeypatch, wire):
     monkeypatch.setattr(core, '_run_sql', lambda *a, **k: wire)

@@ -226,6 +226,25 @@ def test_an_unmarked_paste_after_a_short_lead_is_material_too():
     assert len(docs) == 1 and docs[0].startswith("The orchard at Hereford belongs to Marguerite Fenn.")
 
 
+def test_a_wrapped_request_keeps_its_own_passage_beside_a_nested_paste(prompt_hook):
+    request = "Which rootstock did the nursery recommend?"
+    prompt = (f'<pasted_content id="outer"><pasted_content>{PASTE * 2}</pasted_content>\n'
+              f'{request}</pasted_content>\n<system-reminder>Check the index.</system-reminder>')
+    body = prompt_hook.head().typed_body(prompt)
+    remarks, docs = passages_module().split_message(body)
+    assert remarks == [("", request)]
+    assert docs == [(PASTE * 2).strip()]
+
+
+def test_a_paste_cut_short_still_contributes_material_after_the_question():
+    request = "Who checked the measurements in the survey?"
+    message = f"{request}\n<pasted_content>{LONG_PASTE}</pasted_content>"
+    assert message.index("</pasted_content>") > 200_000
+    remarks, docs = passages_module().split_message(message)
+    assert remarks == [("", request)]
+    assert len(docs) == 1 and docs[0].startswith("Paragraph 0 of the surveyor's report")
+
+
 def test_a_url_is_reduced_to_the_words_of_its_path():
     remarks, _ = passages_module().split_message(
         "See https://example.org/archive/harbour-board-minutes-1911 for the vote on the ledgers.")
@@ -523,7 +542,8 @@ def test_a_memory_count_of_zero_skips_store_recall_for_a_long_message_too(prompt
 
 def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook):
     out = prompt_hook.head().format_results([dict(PASSAGE_ROW)], [])
-    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories (long message; on= is the part each was recalled for):")
+    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories "
+                          "(long message; on= is the part, the name or the phrase each was recalled for):")
     hint = PASSAGE_ROW["passage_text"].replace('"', "'")[:60]      # one line: sixty characters, quotes made safe
     assert hint == "You said the 'ledgers' were burned — They were sold to a dea"
     assert f' on="{hint}…"]' in out

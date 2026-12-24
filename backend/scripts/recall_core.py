@@ -27,6 +27,8 @@ FUSION_K = 60
 FUSED_POOL = 15
 MAX_WORKERS = 4
 FUSION_TIMEOUT = 20
+NAME_SECONDS = 4        # one name or phrase looked up by itself waits this long at most
+WORD_ROWS = 2           # memories fetched for one name
 _deadlines = threading.local()
 
 class RecallUnavailable(RuntimeError):
@@ -188,7 +190,7 @@ def previous_turn(transcript_path: str, max_ai: int = 600, max_user: int = 400) 
         path = Path(transcript_path)
         with path.open("rb") as fh:
             fh.seek(max(0, path.stat().st_size - 400_000))
-            lines = fh.read().decode("utf-8", "replace").splitlines()
+            lines = fh.read().decode("utf-8", "replace").split("\n")
     except Exception:
         return ""
     ai_text = user_text = ""
@@ -206,8 +208,9 @@ def previous_turn(transcript_path: str, max_ai: int = 600, max_user: int = 400) 
         if isinstance(content, str):
             text = content
         elif isinstance(content, list):
-            text = " ".join(c.get("text", "") for c in content
-                            if isinstance(c, dict) and c.get("type") == "text")
+            text = " ".join(c["text"] for c in content
+                            if isinstance(c, dict) and c.get("type") == "text"
+                            and isinstance(c.get("text"), str))
         else:
             text = ""
         text = text.strip()
@@ -339,11 +342,12 @@ def _run_sql(sql: str, *, timeout: float = QUERY_TIMEOUT, deadline: float | None
 
 def _json_rows(output: str) -> list[dict]:
     try:
-        rows = [json.loads(line) for line in output.splitlines() if line.strip()]
+        # JSON strings can contain Unicode line separators such as U+2028.
+        rows = [json.loads(line) for line in output.split("\n") if line.strip()]
         if any(not isinstance(row,dict) for row in rows):
             raise ValueError
         return rows
-    except (ValueError,TypeError):
+    except (ValueError, TypeError, RecursionError):
         raise RecallUnavailable('Recall store returned invalid JSON rows') from None
 
 
@@ -415,14 +419,326 @@ def record_exposure(ids, timeout: int = 10, *, deadline: float | None = None) ->
                  + ','.join(_literal(i)+'::uuid' for i in valid)+')', timeout=timeout, deadline=deadline)
 
 
+def word_sql(name, context, limit: int = WORD_ROWS, literal: bool = False) -> str | None:
+    """SQL for the memories whose text holds `name`, nearest `context` first.
+
+    Full-text search requires all the terms it retains from `name`. With
+    `literal`, the phrase as written also matches, ignoring case. A full-text
+    match alone then needs at least two terms. For example, "late for you"
+    leaves only "late", which could match an unrelated ferry timetable.
+
+    One JSON row per memory, shaped as recall_rows' rows are. `score` is the
+    cosine similarity of the memory to `context`, and `matches` is how many live
+    memories hold the name (the same number on every row). get_embedding is
+    volatile, so the context is embedded once in a MATERIALIZED CTE and joined
+    in. Name and context are cut as a query is. A memory with no embedding, or
+    with one that gives no distance (a zero vector), is left out: it would sort
+    first and take a place. None when there is nothing to ask.
+    """
+    if not isinstance(name, str) or not isinstance(context, str):
+        return None
+    name, context = name.strip()[:200], context.strip()[:1000]
+    if not name or not context:
+        return None
+    holds = "m.content_tsv @@ q.t"
+    if literal:
+        # LIKE's own wildcards and its escape character are written out. Both
+        # transports turn standard strings on, so a backslash stays as it is.
+        pattern = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        holds = (f"(m.content ILIKE {_literal('%' + pattern + '%')} ESCAPE '\\' "
+                 f"OR (numnode(q.t) > 1 AND m.content_tsv @@ q.t))")
+    return f"""WITH q AS MATERIALIZED (
+        SELECT plainto_tsquery('english', {_literal(name)}) AS t,
+               public.get_embedding({_literal(context)}, 'query') AS e
+      ), hits AS MATERIALIZED (
+        SELECT m.id, m.type, m.content, m.importance, m.created_at, m.embedding,
+               m.source_attribution, m.force, m.speaker, m.production, m.minted_in
+        FROM public.memories m CROSS JOIN q
+        WHERE m.status = 'active' AND m.archived_at IS NULL AND {holds}
+      )
+      SELECT row_to_json(preview) FROM (
+        SELECT h.id::text AS id, h.type::text AS type, left(h.content,500) AS content,
+          round((1 - (h.embedding <=> q.e))::numeric, 4) AS score,
+          h.importance, h.created_at::text, 'fts' AS source,
+          COALESCE(NULLIF(h.source_attribution->>'ref',''),h.source_attribution->>'path') AS ref,
+          h.source_attribution->>'source_store' AS source_store,
+          h.force::text, h.speaker, h.production, h.minted_in,
+          (SELECT count(*) FROM hits) AS matches,
+          length(h.content)>500 AS truncated
+        FROM hits h CROSS JOIN q
+        WHERE h.embedding IS NOT NULL AND (h.embedding <=> q.e) <> 'NaN'::float8
+        ORDER BY 1 - (h.embedding <=> q.e) DESC, h.id LIMIT {max(1, min(int(limit), 100))}
+      ) preview"""
+
+
+def word_rows(name, context, limit: int = WORD_ROWS, *, timeout: float = NAME_SECONDS,
+              deadline: float | None = None, literal: bool = False) -> list[dict]:
+    """The memories that hold `name`, nearest `context` first: one database call.
+
+    hybrid_recall asks full-text search for every word of a query together, so
+    a name among a message's other words matches nothing by text. Asked alone
+    it does. Rows are recall_rows' rows with `score` as cosine similarity to
+    `context` and `matches` as the number of memories that hold the name.
+
+    The call waits `timeout` at most, and less when `deadline` (time.monotonic)
+    leaves less; past the deadline the store is not asked at all. A call that
+    could not complete, or a row without a count, raises RecallUnavailable, as
+    recall_rows does: callers catch it for each lookup.
+    """
+    sql = word_sql(name, context, limit, literal=literal)
+    if not sql:
+        return []
+    rows = parse_memory_rows(_run_sql(sql, timeout=timeout, deadline=deadline), max(1, min(int(limit), 100)))
+    for row in rows:
+        count = row.get('matches')
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise RecallUnavailable('Recall store returned a name lookup without a count')
+    return rows
+
+
+SHORT_NAME_CALLS = 6      # names looked up for one message
+NAME_RARE = 20            # a name more memories than this hold is a common word
+NAME_KEY = 5              # a name this many or fewer hold comes first, with the lower floor
+NAME_FLOOR = 0.27         # cosine floor between a key name's memory and the message
+NAME_FLOOR_COMMON = 0.35  # the floor for a name 6 to NAME_RARE memories hold
+NAME_TAKE = 2             # memories kept for one name
+# Model and vendor names: capitalised in every message about them, and held by far too
+# many memories to be worth a lookup. A person's own name and the name they gave their
+# instance are not known here: callers pass them as `common` (SILL_RECALL_COMMON_NAMES).
+NAME_COMMON = frozenset(
+    "sill claude codex chatgpt gemini opus sonnet anthropic openai llm llms ai ais code gpt".split()
+)
+NAME_STOP = frozenset(
+    "the this that these those there then they them what when where which with from have "
+    "your you and but for not are was were will would could should can its it's i'm i've "
+    "here also just very some into about over after before because while she her him his who how why".split()
+)
+# First words of a sentence that are not half of a name: "Ask Ambrose" is not a pair.
+NAME_STARTERS = frozenset(
+    "actually add again all almost already although always another any anyway ask back basically "
+    "being both bring call came check close come compare consider continue could currently dear "
+    "did does doing done each either else enough even ever every everyone everything exactly "
+    "feel find first follow found get give given giving going good got great had has having "
+    "hello help hence hey hi honestly hope however imagine instead keep kept kind know known "
+    "last later least leave let lets like likely list little look looking make making many maybe "
+    "meanwhile might mind more most much must need neither never new next nice note nothing now "
+    "okay old once one only open other otherwise our out own part perhaps pick please point "
+    "probably put quite rather read reading really recall remember right run running said same "
+    "saw say saying search see seem seems seen send sent set several share shared short show "
+    "showing shown since small something sometimes soon sorry start started still stop such "
+    "sure take taking talk tell thank thanks their think thinking though thought through today "
+    "told tomorrow too took tried true try trying turn two under unless until upon use used "
+    "using usually wait want wanted way well went wish without won wonder work working write "
+    "writing wrong wrote yeah yep yes yesterday yet".split()
+)
+_NAME_TAG_RE = re.compile(r"</?pasted_content[^>\n]{0,200}>")
+_NAME_URL_RE = re.compile(r"https?://\S+")
+_NAME_PATH_RE = re.compile(r"(?<!\S)\S*[/\\`]\S*")
+_NAME_WORD_RE = re.compile(r"[A-Za-z][\w'’-]{2,}")
+_NAME_PAIR_RE = re.compile(r"\b([A-Z][\w'’-]{1,40}) (?=([A-Z][\w'’-]{1,40})\b)")
+_CONTRACTION_RE = re.compile(r"(?:n['’]t|['’](?:re|ve|ll|d|m))$", re.I)
+
+
+def _strip_possessive(word: str) -> str:
+    return re.sub(r"['’]s$", "", word).strip("'-’")
+
+
+def _is_name_token(word: str, lower: set, common) -> bool:
+    if (not word or len(word) < 3 or word.lower() in NAME_STOP or word.lower() in lower
+            or not word[:1].isupper()):
+        return False
+    if word.casefold() in common or word.startswith(("I'", "I’")) or (word.isupper() and len(word) > 4):
+        return False
+    return not _CONTRACTION_RE.search(word)
+
+
+def _mid_sentence(doc: str, start: int) -> bool:
+    before = doc[max(0, start - 3):start].rstrip(' "“(*')
+    return bool(before) and before[-1] not in ".!?:\n#>="
+
+
+def _mid_sentence_names(doc: str, lower: set[str], common, limit: int = 20) -> list[str]:
+    """Capitalised in mid-sentence and never written in lower case in `doc`."""
+    count, first, mid = {}, {}, set()
+    for i, match in enumerate(_NAME_WORD_RE.finditer(doc)):
+        word = _strip_possessive(match.group(0))
+        if not _is_name_token(word, lower, common):
+            continue
+        if _mid_sentence(doc, match.start()):
+            mid.add(word)
+        count[word] = count.get(word, 0) + 1
+        first.setdefault(word, i)
+    return sorted((w for w in count if w in mid), key=lambda w: (-count[w], first[w]))[:limit]
+
+
+def extract_rare_names(text, limit: int = SHORT_NAME_CALLS, common=()) -> list[tuple[str, str]]:
+    """(search term, full name to group it with) for at most `limit` searches.
+
+    A name is a word capitalised in mid-sentence that the message never writes
+    in lower case. Two adjacent ones are one name, with a possessive stripped
+    ("Ambrose Fenn's" is "Ambrose Fenn"), and the surname follows as a second
+    try unless two distinct mid-sentence pairs share it. The first word of a
+    sentence can pair with the name after it unless it is a common opener.
+    "Tobias Wren doesn't..." gives "Tobias Wren", and "Ask Ambrose Fenn"
+    still gives "Ambrose Fenn". A sentence-opening pair gets a second try
+    only if no mid-sentence pair or earlier opening pair claimed the surname.
+
+    On a reply line the half after " — " is the person's own and comes first;
+    the half before it quotes what they are answering (the rule the long-message
+    path uses). Paths, URLs, model and vendor names, and the words in `common`
+    are left out. Only the first 2,000 characters are read.
+    """
+    if not isinstance(text, str) or not text.strip() or limit <= 0:
+        return []
+    common = NAME_COMMON | {word.casefold() for word in common if isinstance(word, str)}
+    cleaned = _NAME_PATH_RE.sub(" ", _NAME_URL_RE.sub(" ", _NAME_TAG_RE.sub(" ", text[:2000])))
+    own_parts, quoted_parts = [], []
+    for line in cleaned.split("\n"):
+        if " — " in line:
+            quoted, own = line.split(" — ", 1)
+            quoted_parts.append(quoted)
+            own_parts.append(own)
+        else:
+            own_parts.append(line)
+
+    def plan(segment: str) -> list[tuple[str, str]]:
+        lower = set(re.findall(r"\b[a-z][\w'-]+", segment))
+        found = _mid_sentence_names(segment, lower, common)
+        if not found:
+            return []
+        found_set = set(found)
+        pairs, openers, first_positions = [], [], set()
+        fallback: dict[str, str] = {}
+        for match in _NAME_PAIR_RE.finditer(segment):
+            a, b = map(_strip_possessive, match.groups())
+            if b not in found_set:
+                continue
+            pair = f"{a} {b}"
+            if _mid_sentence(segment, match.start(1)):
+                if a in found_set:
+                    pairs.append(pair)
+                    fallback[pair] = b
+                    first_positions.add(match.start(1))
+            elif _is_name_token(a, lower, common) and a.lower() not in NAME_STARTERS:
+                openers.append((match.start(2), pair, b))
+        for position, pair, surname in openers:
+            # In "Pester Ambrose Fenn" this very Ambrose already starts a pair.
+            if position in first_positions:
+                continue
+            pairs.append(pair)
+            # Search "Remind Fenn" without displacing a more certain pair.
+            if surname not in fallback.values():
+                fallback[pair] = surname
+        for pair in dict.fromkeys(pairs):
+            a, b = pair.split(" ", 1)
+            at = next((i for i, w in enumerate(found) if w in (a, b)), len(found))
+            found = [w for w in found if w != a and w != b]
+            found.insert(min(at, len(found)), pair)
+        tries = [(name, name) for name in found]
+        return tries + [(fallback[name], name) for name in found if name in fallback]
+
+    # Check both halves before applying the lookup limit. The second person
+    # may be in the quoted half or outside the first few searches.
+    tries = plan("\n".join(own_parts)) + plan("\n".join(quoted_parts))
+    surnames: dict[str, set[str]] = {}
+    for term, name in tries:
+        if term != name:
+            surnames.setdefault(term.casefold(), set()).add(name.casefold())
+    out, seen = [], set()
+    for term, name in tries:
+        if term in seen or (term != name and len(surnames[term.casefold()]) > 1):
+            continue
+        seen.add(term)
+        out.append((term, name))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def counted_rows(found) -> list[dict]:
+    """The rows of a name or phrase lookup that carry an id, a count of holders and a
+    finite nearness; anything else an injected lookup answered is dropped."""
+    if not isinstance(found, list):
+        return []
+    out = []
+    for row in found:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            continue
+        try:
+            matches, score = int(row["matches"]), float(row["score"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if matches >= 1 and math.isfinite(score):
+            out.append(dict(row, matches=matches, score=score))
+    return out
+
+
+def _named_rows(text: str, words, lookups: int, common, deadline: float | None):
+    """[(search term, whether few memories hold it, its rows over the floor)] for a message.
+
+    Each name is looked up alone with `words(name, context=...)`, MAX_WORKERS at a
+    time, beside the opening of the message: the very string fused_subqueries()
+    asks with, which the fast lane has just embedded as a query. A lookup that
+    raises loses its own name and nothing else.
+    """
+    looks = extract_rare_names(text, lookups, common)
+    context = text[:500].strip()
+    if not looks or not context or (deadline is not None and deadline <= time.monotonic()):
+        return []
+
+    def look(job):
+        try:
+            return counted_rows(words(job[0], context=context))
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        answers = list(pool.map(look, looks))
+    # Group by full name to prefer its results, but label each row with the
+    # actual search term. A surname alone cannot identify the person.
+    by_name: dict[str, tuple[str, list[dict]]] = {}
+    for (term, name), found in zip(looks, answers):
+        if found:
+            by_name.setdefault(name, (term, found))
+    out = []
+    for term, found in by_name.values():
+        if found[0]["matches"] > NAME_RARE:
+            continue
+        key = found[0]["matches"] <= NAME_KEY
+        floor = NAME_FLOOR if key else NAME_FLOOR_COMMON
+        rows = [row for row in found if row["score"] >= floor][:NAME_TAKE]
+        if rows:
+            out.append((term, key, rows))
+    return out
+
+
 def fused_recall(text: str, previous: str = '', fetch=recall_rows,
                  keywords: list[str] | None = None, limit: int = 5,
-                 fast_min_similarity: float = .25, *, deadline: float | None = None) -> list[dict]:
+                 fast_min_similarity: float = .25, *, deadline: float | None = None,
+                 words=None, name_lookups: int = SHORT_NAME_CALLS, common_names=(),
+                 log=None, ordinary_rows: list[dict] | None = None) -> list[dict]:
     """Fuse distinct lanes with RRF k=60, retaining the selected row's score.
 
     Production uses at most four bounded child transports and one overall
     deadline. An injected fetch is a synchronous cooperative offline seam:
     callers must return; arbitrary Python callbacks cannot safely be cancelled.
+
+    With `words` (in production word_rows, bound to the caller's deadline) the
+    names in the message are looked up one by one as well, up to `name_lookups`
+    of them (extract_rare_names; `common_names` are left out). A name more than
+    NAME_RARE memories hold brings nothing. Up to NAME_TAKE memories near enough
+    to the message join the fusion for each other name, each row carrying `name`
+    and, when only the lookup found it, cosine similarity as its `score`. If
+    fusion leaves the best of them out, it is given the last of `limit` places.
+    At a limit of one, ordinary recall keeps its first row and skips the name
+    searches. If it found nothing, the best qualifying name match fills the
+    empty place. Names are also skipped when every lane failed or the deadline
+    has passed. A failed lookup loses its own name. A fault in this half is
+    reported to `log` and leaves the fusion as it was. Without `words` nothing
+    here changes.
+
+    If supplied, `ordinary_rows` receives the original top previews so the
+    hook can restore them on a failed content fetch without repeating recall.
     """
     if not text.strip() or limit <= 0:
         return []
@@ -470,4 +786,32 @@ def fused_recall(text: str, previous: str = '', fetch=recall_rows,
             seen.add(mid)
             scores[mid] = scores.get(mid,0) + 1/(FUSION_K + len(seen))
             records.setdefault(mid,row)
-    return [records[mid] for mid in sorted(scores,key=lambda mid:(-scores[mid],mid))[:limit]]
+    ordered = sorted(scores, key=lambda mid: (-scores[mid], mid))[:limit]
+    if ordinary_rows is not None:
+        ordinary_rows.extend(records[mid] for mid in ordered)
+    name_of, best_named = {}, []
+    if callable(words) and name_lookups > 0 and (limit > 1 or not ordered):
+        try:
+            fused_scores, fused_records = dict(scores), dict(records)
+            for name, key, rows in _named_rows(text, words, name_lookups, common_names, deadline):
+                for rank, row in enumerate(rows, 1):
+                    mid = row['id']
+                    # A memory recall found as well is lifted; one only the name found joins the list.
+                    lift = 2/(FUSION_K + 1) if mid in scores else 0
+                    fused_scores[mid] = fused_scores.get(mid,0) + lift + 1/(FUSION_K + rank)
+                    fused_records.setdefault(mid,row)
+                    name_of.setdefault(mid,name)
+                    best_named.append((not key, -row['score'], mid))
+            if best_named:
+                best = min(best_named)[2]
+                if limit > 1:
+                    ordered = sorted(fused_scores, key=lambda mid: (-fused_scores[mid], mid))[:limit]
+                # At a limit of one the only place is still empty.
+                if best not in ordered:
+                    ordered = ordered[:limit-1] + [best]
+                records = fused_records
+        except Exception as exc:
+            name_of = {}
+            if callable(log):
+                log(f'Name lookups error: {type(exc).__name__}')
+    return [dict(records[mid],name=name_of[mid]) if mid in name_of else records[mid] for mid in ordered]

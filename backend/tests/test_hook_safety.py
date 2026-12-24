@@ -223,3 +223,36 @@ def test_hook_exits_zero_on_non_object_json_payload(hook_name, payload, tmp_path
     assert "Traceback" not in r.stderr, (
         f"{hook_name} printed a traceback on non-object JSON payload {payload!r}:\n{r.stderr}"
     )
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param("[" * 10_000 + "0" + "]" * 10_000, id="deeply-nested-array"),
+    pytest.param("9" * 4500, id="oversized-integer"),
+])
+def test_prompt_hook_exits_cleanly_at_json_decoder_limits(value, tmp_path):
+    payload = '{"prompt":"hello","cwd":' + value + '}'
+    result = run_raw("spontaneous-recall.py", payload, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# A payload field of the wrong type. `cwd` names the project, and the prompt
+# hook escaped it for SQL as text without checking that it was: a number there
+# ended the hook in a traceback. No harness is known to send one; a hook must
+# exit 0 anyway. CLAUDE_PROJECT_DIR is taken out of the environment because it
+# is read before `cwd` and would hide the fault.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("cwd", [5, None, ["a", "list"], {"a": "map"}, True])
+def test_prompt_hook_exits_zero_when_cwd_is_not_text(cwd, tmp_path):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "SILL_"))}
+    env.update(SILL_DB_CONTAINER="sill_test_nonexistent_zzz", SILL_LOG_DIR=str(tmp_path))
+    r = subprocess.run(
+        [sys.executable, str(HOOKS_DIR / "spontaneous-recall.py")],
+        input=json.dumps({"prompt": "hello there my friend", "cwd": cwd}),
+        capture_output=True, text=True, env=env, timeout=30, cwd=str(tmp_path),
+    )
+    assert r.returncode == 0, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "[TIME]" in r.stdout

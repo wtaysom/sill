@@ -75,6 +75,20 @@ def test_previous_turn_skips_malformed_records(core,tmp_path):
     assert core.previous_turn(str(path)) == ''
 
 
+def test_previous_turn_keeps_a_unicode_line_separator_inside_a_json_record(core, tmp_path):
+    path = tmp_path / 'session.jsonl'
+    path.write_text('{"type":"assistant","message":{"content":"Parish\u2028minutes"}}\n', encoding="utf-8")
+    assert core.previous_turn(str(path)) == '[previous reply] Parish\u2028minutes'
+
+
+def test_previous_turn_keeps_valid_text_beside_a_null_block(core, tmp_path):
+    path = tmp_path / 'session.jsonl'
+    path.write_text('{"type":"assistant","message":{"content":['
+                    '{"type":"text","text":"Parish"}, {"type":"text","text":null},'
+                    '{"type":"text","text":"minutes"}]}}\n')
+    assert core.previous_turn(str(path)) == '[previous reply] Parish minutes'
+
+
 def test_legacy_two_argument_fetch_injection(core):
     calls = []
     def fetch(fn,query):
