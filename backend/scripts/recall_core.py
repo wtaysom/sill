@@ -27,6 +27,8 @@ FUSION_K = 60
 FUSED_POOL = 15
 MAX_WORKERS = 4
 FUSION_TIMEOUT = 20
+NAME_SECONDS = 4        # one name or phrase looked up by itself waits this long at most
+WORD_ROWS = 2           # memories fetched for one name
 _deadlines = threading.local()
 
 class RecallUnavailable(RuntimeError):
@@ -413,6 +415,84 @@ def record_exposure(ids, timeout: int = 10, *, deadline: float | None = None) ->
     if valid:
         _run_sql('UPDATE public.memories SET access_count=COALESCE(access_count,0)+1 WHERE id IN ('
                  + ','.join(_literal(i)+'::uuid' for i in valid)+')', timeout=timeout, deadline=deadline)
+
+
+def word_sql(name, context, limit: int = WORD_ROWS, literal: bool = False) -> str | None:
+    """SQL for the memories whose text holds `name`, nearest `context` first.
+
+    `name` is matched as full-text search reads it: every word of it, stemmed.
+    With `literal` (a phrase a person put in quotation marks) a memory also
+    counts when it holds the phrase letter for letter, and full-text search
+    alone counts only when the phrase has more than one word that search keeps:
+    "cheap for you" is one such word, "cheap", which many memories hold.
+
+    One JSON row per memory, shaped as recall_rows' rows are. `score` is the
+    cosine similarity of the memory to `context`, and `matches` is how many live
+    memories hold the name (the same number on every row). get_embedding is
+    volatile, so the context is embedded once in a MATERIALIZED CTE and joined
+    in. Name and context are cut as a query is. A memory with no embedding, or
+    with one that gives no distance (a zero vector), is left out: it would sort
+    first and take a place. None when there is nothing to ask.
+    """
+    if not isinstance(name, str) or not isinstance(context, str):
+        return None
+    name, context = name.strip()[:200], context.strip()[:1000]
+    if not name or not context:
+        return None
+    holds = "m.content_tsv @@ q.t"
+    if literal:
+        # LIKE's own wildcards and its escape character are written out. Both
+        # transports turn standard strings on, so a backslash stays as it is.
+        pattern = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        holds = (f"(m.content ILIKE {_literal('%' + pattern + '%')} ESCAPE '\\' "
+                 f"OR (numnode(q.t) > 1 AND m.content_tsv @@ q.t))")
+    return f"""WITH q AS MATERIALIZED (
+        SELECT plainto_tsquery('english', {_literal(name)}) AS t,
+               public.get_embedding({_literal(context)}, 'query') AS e
+      ), hits AS MATERIALIZED (
+        SELECT m.id, m.type, m.content, m.importance, m.created_at, m.embedding,
+               m.source_attribution, m.force, m.speaker, m.production, m.minted_in
+        FROM public.memories m CROSS JOIN q
+        WHERE m.status = 'active' AND m.archived_at IS NULL AND {holds}
+      )
+      SELECT row_to_json(preview) FROM (
+        SELECT h.id::text AS id, h.type::text AS type, left(h.content,500) AS content,
+          round((1 - (h.embedding <=> q.e))::numeric, 4) AS score,
+          h.importance, h.created_at::text, 'fts' AS source,
+          COALESCE(NULLIF(h.source_attribution->>'ref',''),h.source_attribution->>'path') AS ref,
+          h.source_attribution->>'source_store' AS source_store,
+          h.force::text, h.speaker, h.production, h.minted_in,
+          (SELECT count(*) FROM hits) AS matches,
+          length(h.content)>500 AS truncated
+        FROM hits h CROSS JOIN q
+        WHERE h.embedding IS NOT NULL AND (h.embedding <=> q.e) <> 'NaN'::float8
+        ORDER BY 1 - (h.embedding <=> q.e) DESC, h.id LIMIT {max(1, min(int(limit), 100))}
+      ) preview"""
+
+
+def word_rows(name, context, limit: int = WORD_ROWS, *, timeout: float = NAME_SECONDS,
+              deadline: float | None = None, literal: bool = False) -> list[dict]:
+    """The memories that hold `name`, nearest `context` first: one database call.
+
+    hybrid_recall asks full-text search for every word of a query together, so
+    a name among a message's other words matches nothing by text. Asked alone
+    it does. Rows are recall_rows' rows with `score` as cosine similarity to
+    `context` and `matches` as the number of memories that hold the name.
+
+    The call waits `timeout` at most, and less when `deadline` (time.monotonic)
+    leaves less; past the deadline the store is not asked at all. A call that
+    could not complete, or a row without a count, raises RecallUnavailable, as
+    recall_rows does: callers catch it for each lookup.
+    """
+    sql = word_sql(name, context, limit, literal=literal)
+    if not sql:
+        return []
+    rows = parse_memory_rows(_run_sql(sql, timeout=timeout, deadline=deadline), max(1, min(int(limit), 100)))
+    for row in rows:
+        count = row.get('matches')
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise RecallUnavailable('Recall store returned a name lookup without a count')
+    return rows
 
 
 def fused_recall(text: str, previous: str = '', fetch=recall_rows,
