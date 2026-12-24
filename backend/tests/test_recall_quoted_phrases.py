@@ -79,6 +79,35 @@ def test_a_piece_of_a_long_message_that_begins_inside_a_quotation_gives_no_phras
     assert phrases.extract_quoted_phrases(message[len(filler):]) == []
 
 
+def test_a_piece_that_ends_one_cut_quotation_and_begins_the_next_gives_no_phrase():
+    """Two long quotations, each cut in two. The piece between the cuts holds the closing
+    mark of the first and the opening mark of the second: two marks, an even number, so
+    counting each piece's own marks let it through, and the words between the quotations
+    came back as a phrase. Marks are paired over the run the pieces were cut from."""
+    import _recall_passages as passages
+
+    tide = "The tide tables were kept by hand for thirty years and nobody thought to copy them out. "
+    board = "And the harbour board sat on it for another year without a word to anyone in the parish. " * 4
+    message = (tide + 'She wrote "It did not stop there. ' + board
+               + 'The board met twice" and then the minutes say "Nothing further was resolved. '
+               + board + 'Nobody objected" at the end. ' + tide)
+    pieces = [own for _, own in passages.split_message(message)[0]]
+    assert [piece.count('"') for piece in pieces] == [1, 2, 1]      # both cuts fell inside a quotation
+    assert phrases._quoted_spans(pieces[1])[0][2] == " and then the minutes say "
+    assert phrases.extract_quoted_phrases(message) == []
+    # A phrase after them sits in the piece with the last closing mark, and is still found.
+    asked = 'Is "hedgerow arithmetic" still the name for it?'
+    assert phrases.extract_quoted_phrases(message + asked) == [("hedgerow arithmetic", asked)]
+
+
+def test_a_reply_line_is_read_by_itself_and_not_with_the_prose_after_it():
+    """Only unquoted prose is cut into pieces, so only that is joined. A stray mark in the
+    person's half of a reply line (an inch sign) costs that line its phrases and no more."""
+    message = ('You said the shelf was cut short — It is 9" deep, which is all the "pattern books" need.\n\n'
+               'Notice that I can say "hedgerow arithmetic" to point you to a clear and specific idea.')
+    assert [p for p, _ in phrases.extract_quoted_phrases(message)] == ["hedgerow arithmetic"]
+
+
 def test_four_at_most_and_bounded_on_a_long_run_of_marks():
     message = " ".join(f'"phrase number {i} here"' for i in range(30))
     assert len(phrases.extract_quoted_phrases(message)) == phrases.QUOTED_CALLS == 4

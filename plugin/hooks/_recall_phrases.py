@@ -12,7 +12,9 @@ own words, holding two to six words and 6 to 90 characters, with no sentence
 break, path, file name or command inside. One word is a word and more is a
 quotation. "The person's own words" is _recall_passages.split_message's rule:
 not a paste, not a ">" line, not a line that opens with an assistant's name and
-a colon, and not the half of a reply line before " — ".
+a colon, and not the half of a reply line before " — ". Marks are paired over a
+whole run of those words, and a run with an odd number of straight marks is
+passed over: one of them has no partner, and nothing says which.
 
 What a phrase may bring: nothing when more than five memories hold it (it is
 ordinary speech); both memories when one or two hold it, otherwise the nearest
@@ -41,7 +43,7 @@ QUOTED_FLOOR = 0.27     # cosine floor between a phrase's memory and the sentenc
 QUOTED_SHOW = 3         # memories the phrases of one message may add to what is shown
 QUOTED_WORDS = (2, 6)   # a phrase has this many words
 QUOTED_CHARS = (6, 90)  # and this many characters
-QUOTED_MARKS = 200      # quotation marks read in one remark
+QUOTED_MARKS = 200      # quotation marks read in one run of the person's words
 _NOT_A_PHRASE_RE = re.compile(r"[/\\`]|https?:|[.?!]\s|\s--?\w|\.\w{2,5}$")
 _SENTENCE_END_RE = re.compile(r"[.?!](?:\s|$)")
 
@@ -68,6 +70,32 @@ def _quoted_spans(own: str) -> list[tuple[int, int, str]]:
     return spans
 
 
+def _own_runs(text) -> list[str]:
+    """The person's own words, in the runs they were typed in.
+
+    split_message hands unquoted prose over in pieces of a few hundred characters,
+    cut at sentence ends, and a quotation longer than a piece is cut with it: its
+    opening mark is in one piece and its closing mark in another. The pieces
+    between two reply lines are joined back here, so that marks are paired over
+    the prose they were typed in. The person's half of a reply line is never cut,
+    and is a run by itself.
+    """
+    runs: list[str] = []
+    prose: list[str] = []
+    for quoted, own in split_message(text)[0]:
+        if quoted:
+            if prose:
+                runs.append(" ".join(prose))
+                prose = []
+            if own:
+                runs.append(own)
+        elif own:
+            prose.append(own)
+    if prose:
+        runs.append(" ".join(prose))
+    return runs
+
+
 def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, str]]:
     """(phrase, the sentence it sits in) for the phrases in the person's own words,
     in message order, at most `limit`."""
@@ -77,12 +105,13 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
     seen: set[str] = set()
     low, high = QUOTED_WORDS
     short, long = QUOTED_CHARS
-    for own in (own for _, own in split_message(text)[0] if own):
+    for own in _own_runs(text):
         if own.count('"') % 2:
-            # split_message hands a long message over in pieces cut at sentence ends. A
-            # quoted sentence that straddles a cut leaves this piece one unpaired mark,
-            # and pairing it with the next would read the words between two quotations
-            # as a phrase. Such a piece is passed over.
+            # A straight mark opens a quotation or closes one, and only its place among
+            # the others says which. With an odd number of them one has no partner (a
+            # quotation never closed, an inch sign), and every pair after it would be
+            # the words between two quotations. The whole run is passed over, and any
+            # phrase in it is not looked up.
             continue
         for opened, closed, inside in _quoted_spans(own):
             phrase = inside.strip().rstrip(".,;:!?").strip()
