@@ -507,14 +507,14 @@ def assistant_text(payload: object) -> str | None:
 
 
 # Wrappers three front-ends put round a message a person typed. The body is
-# what was typed; the wrapper is the front-end's. Each of the first two is an
-# opening matched at the start and a closing tag taken off the end by hand: one
-# pattern for the whole message (lazy body, `\s*` tail) tries every split of
-# every run of whitespace, and took 21 seconds on a megabyte of wide columns.
+# what was typed. Match the tags separately. A single pattern for the whole
+# message tried every split of every run of whitespace and took 21 seconds
+# on a megabyte of wide columns. Stop at the next '<' even on malformed tags.
 _APP_SUGGESTION_OPENING = "This is an app-generated request for a suggested next user message"
+PASTE_TAG = re.compile(r"</?pasted_content\b[^<>]{0,284}>")  # 300 characters for a paste opening
 _WRAPPERS = (
-    (re.compile(r"\A<pasted_content\b[^>]*>"), "</pasted_content>"),                      # Claude desktop app
-    (re.compile(r"\A<timestamp>[^<]*</timestamp>\s*<user_query>"), "</user_query>"),      # Cursor
+    (re.compile(r"\A<pasted_content\b[^<>]*>"), PASTE_TAG),  # Claude desktop app
+    (re.compile(r"\A<timestamp>[^<]*</timestamp>\s*<user_query>"), re.compile(r"</?user_query>")),  # Cursor
 )
 _CODEX_FILES = re.compile(r"\A# Files (?:mentioned|pasted) by the user:.*?^## My request[^\n]*:\s*\n(.*)\Z",
                           re.S | re.M)
@@ -522,7 +522,40 @@ _CODEX_FILES = re.compile(r"\A# Files (?:mentioned|pasted) by the user:.*?^## My
 
 # The Claude desktop app puts notes of its own in front of what a person typed: a
 # session started from a card, the list of linked sessions.
-_LEADING_REMINDERS = re.compile(r"\A\s*(?:<system-reminder>.*?</system-reminder>\s*)+", re.S)
+_REMINDER_TAG = re.compile(r"</?system-reminder>")
+
+
+def tagged_blocks(
+    text: str, tags: re.Pattern, opening: re.Match | None = None,
+) -> Iterator[tuple[re.Match, re.Match | None]]:
+    """Outermost opening and closing tags of one kind, in a single pass.
+
+    A pasted transcript can contain another paste or reminder. An unfinished
+    block has no closing tag, for instance when the hook cuts a long message.
+    If the front-end wrapper has already matched, start just inside it.
+    """
+    depth = 1 if opening else 0
+    for tag in tags.finditer(text, opening.end() if opening else 0):
+        if not tag[0].startswith("</"):
+            if depth == 0:
+                opening = tag
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                yield opening, tag
+    if depth:
+        yield opening, None
+
+
+def without_reminders(text: str) -> str:
+    """Omit app reminders wherever they occur in the text."""
+    kept, pos = [], 0
+    for opening, closing in tagged_blocks(text, _REMINDER_TAG):
+        kept.append(text[pos:opening.start()])
+        pos = closing.end() if closing else len(text)
+    kept.append(text[pos:])
+    return " ".join(kept)
 
 
 def own_words(text: object) -> object:
@@ -534,10 +567,14 @@ def own_words(text: object) -> object:
     message and comes back as it was; so does anything that is not a string.
     """
     try:
-        if not isinstance(text, str):
+        if not isinstance(text, str) or not text.lstrip().startswith("<system-reminder>"):
             return text
-        notes = _LEADING_REMINDERS.match(text)
-        after = text[notes.end():] if notes else text
+        pos = 0
+        for opening, closing in tagged_blocks(text, _REMINDER_TAG):
+            if closing is None or text[pos:opening.start()].strip():
+                break
+            pos = closing.end()
+        after = text[pos:].lstrip() if pos else text
         return after if after.strip() else text
     except Exception:
         return text
@@ -557,6 +594,8 @@ def typed_text(text: object) -> str | None:
       - opens with "System:".
     Codex Desktop's "# Files mentioned by the user: ... ## My request...:"
     wrapper is typed too; the request after it is returned.
+    If a request follows the matching closing tag, keep the whole message
+    so passage recall can separate the leading paste from the request.
 
     A message behind the desktop app's own notes opens with "<" as well. Take
     them off first: typed_text(own_words(text)).
@@ -568,13 +607,20 @@ def typed_text(text: object) -> str | None:
         if not s or s.startswith(_APP_SUGGESTION_OPENING) or s.startswith("System:"):
             return None
         if s.startswith("<"):
-            for opening, closing in _WRAPPERS:
-                m = opening.match(s)
-                if m:
-                    body = s[m.end():]          # s is stripped: a closing tag, if any, ends it
-                    if body.endswith(closing):
-                        body = body[:-len(closing)]
-                    return body.strip() or None
+            for prefix, tags in _WRAPPERS:
+                opening = prefix.match(s)
+                if not opening:
+                    continue
+                _, closing = next(tagged_blocks(s, tags, opening))
+                if closing is None:
+                    # The desktop app can supply just a lone opening tag.
+                    # Keep a nested, unfinished paste intact for the splitter.
+                    if tags.search(s, opening.end()):
+                        return s
+                    return s[opening.end():].strip() or None
+                if without_reminders(s[closing.end():]).strip():
+                    return s
+                return s[opening.end():closing.start()].strip() or None
             return None
         m = _CODEX_FILES.match(s)
         if m:

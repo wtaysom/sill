@@ -27,38 +27,77 @@ def _row(mid: str, matches: int, score: float, **extra) -> dict:
             "matches": matches, "score": score, **extra}
 
 
-MESSAGE = ('Did the vestry not say something in that minute about selling the pattern books?  Sigh, there goes '
-           'the hedgerow arithmetic of the whole parish.  Notice that I can say "hedgerow arithmetic" to point '
-           'you to a clear and specific idea.  This is why the ledgers are worth keeping.')
+SENTENCE = 'The clerk called his tally of the fields "hedgerow arithmetic" in the parish ledger.'
+MESSAGE = f'Did the vestry agree to sell the pattern books?  {SENTENCE}  The miller disputed the figures.'
 
 
 # --- picking the phrases out -------------------------------------------------------------
 
 def test_a_quoted_phrase_is_found_with_the_sentence_it_sits_in():
-    looks = phrases.extract_quoted_phrases(MESSAGE)
-    assert [phrase for phrase, _ in looks] == ["hedgerow arithmetic"]
-    context = looks[0][1]
-    assert "point you to a clear and specific idea" in context
-    assert "Did the vestry" not in context          # the sentence, not the whole message
+    assert phrases.extract_quoted_phrases(MESSAGE) == [("hedgerow arithmetic", SENTENCE)]
 
 
 def test_curly_marks_trailing_punctuation_and_a_repeat():
-    message = 'She called it “the dream and the drudgery.”  Later: "The Dream and the Drudgery", again.'
-    assert [p for p, _ in phrases.extract_quoted_phrases(message)] == ["the dream and the drudgery"]
+    message = 'She called it “The mill and the meadow.”  Later: "The Mill and the Meadow", again.'
+    assert [p for p, _ in phrases.extract_quoted_phrases(message)] == ["The mill and the meadow"]
+
+
+def test_two_quoted_urls_do_not_make_a_phrase():
+    message = 'Can you compare "https://example.com/red-car" and "https://example.com/blue-car" today?'
+    assert phrases.extract_quoted_phrases(message) == []
+
+
+def test_a_url_among_other_words_rules_out_the_whole_phrase():
+    message = 'He titled it "see https://example.com/red-car today" in the ledger.'
+    assert phrases.extract_quoted_phrases(message) == []
+
+
+def test_a_quoted_url_leaves_the_next_phrase_intact():
+    message = 'Compare "https://example.com/red-car" with "hedgerow arithmetic" in the ledger.'
+    assert [p for p, _ in phrases.extract_quoted_phrases(message)] == ["hedgerow arithmetic"]
+
+
+@pytest.mark.parametrize("end", [".", "?", "!"])
+def test_masking_a_url_keeps_the_sentence_boundary(end):
+    request = 'Look up "upper pond" in the ledger.'
+    message = f"See https://parish.test/records{end} {request}"
+    assert phrases.extract_quoted_phrases(message) == [("upper pond", request)]
+
+
+def test_an_inch_mark_does_not_hide_a_curly_quotation():
+    message = 'The shelf is 9" deep and holds the “pattern books” from the vestry.'
+    assert phrases.extract_quoted_phrases(message) == [("pattern books", message)]
+
+
+@pytest.mark.parametrize("message", [
+    'The board is 9" wide and 12" long, as the vestry asked.',
+    'He is 5\'9" and she is 5\'4" tall; they wrote "hedgerow arithmetic" together.',
+    'I wrote "hedgerow arithmetic" before the clerk typed a" stray pair" in the ledger.',
+])
+def test_a_straight_opener_after_a_letter_or_digit_rules_out_all_straight_pairs(message):
+    assert phrases.extract_quoted_phrases(message) == []
+    assert [p for p, _ in phrases.extract_quoted_phrases(message + ' See “pattern books”.')] == ["pattern books"]
+
+
+@pytest.mark.parametrize("sentence", ['She called it “blue sky.”', 'She called it "blue sky."'])
+def test_a_sentence_can_end_inside_the_closing_mark(sentence):
+    next_sentence = 'The committee voted on "mill repairs".'
+    assert phrases.extract_quoted_phrases(sentence + " " + next_sentence) == [
+        ("blue sky", sentence), ("mill repairs", next_sentence)]
 
 
 def test_only_the_persons_half_of_a_reply_line_and_nothing_quoted_or_pasted():
-    message = ('I said "polishing friction" was the reason — that is "touch grass" by another name.\n'
+    message = ('You wrote "mill repairs" in the ledger — I meant "sluice gates" in particular.\n'
                '> a line pasted in with "pasted handle" in it\n'
                'Claude: I wrote "model words here" then.\n'
                '<pasted_content id="1">some "pasted phrase here" text</pasted_content>')
-    assert [p for p, _ in phrases.extract_quoted_phrases(message)] == ["touch grass"]
+    assert [p for p, _ in phrases.extract_quoted_phrases(message)] == ["sluice gates"]
 
 
 def test_what_is_not_a_phrase_is_left_out():
     message = ('One "word" alone, "a whole long sentence that she is quoting back from somewhere else entirely", '
-               'a path "docs/readings/note.md", a file "08-04 mill sketch.webp", a command "git status --short", '
-               'two sentences "It did. Then it stopped", and a question "What failures? Which ones".')
+               'a path "notes/parish/ledger.md", a file "mill sketch.webp", a command "git status --short", '
+               'two sentences "It did. Then it stopped", and a question "Which ledgers? Whose hand".')
     assert phrases.extract_quoted_phrases(message) == []
 
 
@@ -74,7 +113,7 @@ def test_a_piece_of_a_long_message_that_begins_inside_a_quotation_gives_no_phras
                'the minutes say "nothing further was resolved at all that evening or after".')
     pieces = [own for _, own in passages.split_message(message)[0]]
     assert [piece.count('"') for piece in pieces] == [1, 3]         # the cut fell inside the first quotation
-    assert phrases._quoted_spans(pieces[1])[0][2] == " and then the minutes say "
+    assert pieces[1].split('"')[1] == " and then the minutes say "
     assert phrases.extract_quoted_phrases(message) == []
     # The same words in one piece: both quotations are read as what they are, and neither is a phrase.
     assert phrases.extract_quoted_phrases(message[len(filler):]) == []
@@ -94,7 +133,7 @@ def test_a_piece_that_ends_one_cut_quotation_and_begins_the_next_gives_no_phrase
                + board + 'Nobody objected" at the end. ' + tide)
     pieces = [own for _, own in passages.split_message(message)[0]]
     assert [piece.count('"') for piece in pieces] == [1, 2, 1]      # both cuts fell inside a quotation
-    assert phrases._quoted_spans(pieces[1])[0][2] == " and then the minutes say "
+    assert pieces[1].split('"')[1] == " and then the minutes say "
     assert phrases.extract_quoted_phrases(message) == []
     # A phrase after them sits in the piece with the last closing mark, and is still found.
     asked = 'Is "hedgerow arithmetic" still the name for it?'
@@ -105,7 +144,7 @@ def test_a_reply_line_is_read_by_itself_and_not_with_the_prose_after_it():
     """Only unquoted prose is cut into pieces, so only that is joined. A stray mark in the
     person's half of a reply line (an inch sign) costs that line its phrases and no more."""
     message = ('You said the shelf was cut short — It is 9" deep, which is all the "pattern books" need.\n\n'
-               'Notice that I can say "hedgerow arithmetic" to point you to a clear and specific idea.')
+               'The clerk called his tally of the fields "hedgerow arithmetic".')
     assert [p for p, _ in phrases.extract_quoted_phrases(message)] == ["hedgerow arithmetic"]
 
 
@@ -139,7 +178,7 @@ def test_a_rare_phrase_brings_its_memories_marked_with_the_phrase():
     assert [row["id"] for row in rows] == ["aaaa1111", "bbbb2222"]        # two hold it: both are shown
     assert all(row["name"] == "hedgerow arithmetic" for row in rows)
     assert asked[0][0] == "hedgerow arithmetic"
-    assert "clear and specific idea" in asked[0][1]
+    assert asked[0][1] == SENTENCE
 
 
 def test_a_phrase_more_than_two_hold_brings_only_the_nearest():
@@ -192,10 +231,10 @@ LOG = "spontaneous-recall.log"
 
 
 def wired(prompt_hook, monkeypatch, found=(HELD,), own=(ROW,)):
-    """The hook's definitions with recall's own answer and the lookup both replaced;
-    returns (hook, the lookups asked)."""
+    """Run the real fusion with canned ordinary rows and phrase lookups."""
     hook = prompt_hook.head()
     hook.input_data = {}
+    hook.NAME_LOOKUPS = 0
     asked = []
 
     def word_rows(name, context, limit=2, *, timeout=None, deadline=None, literal=False):
@@ -205,21 +244,133 @@ def wired(prompt_hook, monkeypatch, found=(HELD,), own=(ROW,)):
             raise found
         return [dict(row) for row in found]
 
-    monkeypatch.setattr(core, "fused_recall", lambda text, previous="", **kw: [dict(row) for row in own])
+    monkeypatch.setattr(core, "_run_sql", lambda sql, **kw: "\n".join(json.dumps(row) for row in own))
     monkeypatch.setattr(core, "word_rows", word_rows)
     return hook, asked
 
 
 def test_the_hook_adds_them_after_its_own_recall_and_prints_the_phrase(prompt_hook, monkeypatch):
-    hook, asked = wired(prompt_hook, monkeypatch)
+    # One phrase contributes two memories. Its log entry counts the phrase once.
+    second = dict(HELD, id=UUID.format(8), matches=2, content="Another copy in the parish minutes.")
+    hook, asked = wired(prompt_hook, monkeypatch, found=(dict(HELD, matches=2), second))
     rows = hook.query_memories_vector(MESSAGE)
-    assert [row["id"] for row in rows] == [ROW["id"], HELD["id"]]
+    assert [row["id"] for row in rows] == [ROW["id"], HELD["id"], second["id"]]
     printed = hook.format_results(rows, [], log_ids=False)
     assert 'on="hedgerow arithmetic"' in printed
     assert "The note she titled hedgerow arithmetic." in printed
     assert [(a["name"], a["literal"], a["timeout"]) for a in asked] == [("hedgerow arithmetic", True, core.NAME_SECONDS)]
     assert 0 < asked[0]["deadline"] - time.monotonic() <= 15       # inside the one retrieval window
-    assert "Quoted phrases: 1 memories for ['hedgerow arithmetic']" in (prompt_hook.log_dir / LOG).read_text()
+    log = (prompt_hook.log_dir / LOG).read_text()
+    assert "Quoted phrases matched: 1" in log
+    assert "hedgerow" not in log and "arithmetic" not in log
+
+
+@pytest.mark.parametrize("prompt", [
+    '<pasted_content>A stranger called this "hedgerow arithmetic".</pasted_content>\n'
+    'Please check the origin of the quote.',
+    '<system-reminder>Tool returned "hedgerow arithmetic" on page four.</system-reminder>\nYes, do it.',
+])
+def test_the_hook_ignores_phrases_in_a_leading_paste_or_reminder(prompt_hook, monkeypatch, prompt):
+    hook, asked = wired(prompt_hook, monkeypatch)
+    out = prompt_hook.run(hook, {"prompt": prompt})
+    assert ROW["content"] in out["hookSpecificOutput"]["additionalContext"]
+    assert asked == []
+
+
+def test_a_short_reply_after_a_reminder_keeps_its_own_phrase(prompt_hook, monkeypatch):
+    hook, asked = wired(prompt_hook, monkeypatch)
+    reminder = '<system-reminder>Tool returned "mill repairs" on page four.</system-reminder>\n'
+    reply = 'Try "blue sky" now'
+    assert len(reply) < hook.MIN_QUERY_LENGTH
+    prompt_hook.run(hook, {"prompt": reminder + reply})
+    assert [(a["name"], a["context"]) for a in asked] == [("blue sky", reply)]
+
+
+@pytest.mark.parametrize("prompt", [
+    f'<pasted_content>{SENTENCE}</pasted_content>',
+    pytest.param('<pasted_content>' + SENTENCE + ' More ledger entries.' * 10000 + '</pasted_content>',
+                 id="whole-wrapper-beyond-cut"),
+    '<pasted_content>\n<pasted_content>Some "mill repairs" were pending.</pasted_content>\n'
+    f'{SENTENCE}\n</pasted_content>',
+    f'<pasted_content>{SENTENCE}</pasted_content>\n<system-reminder>Check "mill repairs".</system-reminder>',
+    f'<pasted_content>Copies of "mill repairs" are missing.</pasted_content>\n{SENTENCE}',
+    f'<pasted_content>"mill repairs"</pasted_content>\n{SENTENCE}\n<pasted_content>"lower pond"</pasted_content>',
+    f'<pasted_content><pasted_content>Notes</pasted_content> "mill repairs"</pasted_content>\n{SENTENCE}',
+    f'{SENTENCE}\n<system-reminder>Tool returned "mill repairs" on page four.</system-reminder>',
+    f'See the ledger.\n<system-reminder>It mentions "mill repairs".</system-reminder>\n{SENTENCE}',
+    f'<system-reminder><system-reminder>Notes</system-reminder> "mill repairs"</system-reminder>\n{SENTENCE}',
+])
+def test_only_typed_phrases_survive_wrappers_pastes_and_reminders(prompt_hook, monkeypatch, prompt):
+    hook, asked = wired(prompt_hook, monkeypatch)
+    prompt_hook.run(hook, {"prompt": prompt})
+    assert [(a["name"], a["context"]) for a in asked] == [("hedgerow arithmetic", SENTENCE)]
+
+
+@pytest.mark.parametrize("paste", [
+    pytest.param('A note on "lower pond".' + 'abcde ' * 33500, id="closing-tag-beyond-cut"),
+    pytest.param('A note on "lower pond". Use <pasted_content> to mark a paste.', id="literal-opening-tag"),
+])
+def test_an_unfinished_paste_supplies_no_phrases(prompt_hook, monkeypatch, paste):
+    hook, asked = wired(prompt_hook, monkeypatch)
+    prompt = f'<pasted_content>{paste}</pasted_content> Look up "upper pond" in the ledger.'
+    out = prompt_hook.run(hook, {"prompt": prompt})
+    assert ROW["content"] in out["hookSpecificOutput"]["additionalContext"]
+    assert asked == []
+
+
+@pytest.mark.parametrize("prompt, failure", [
+    (MESSAGE, core.RecallUnavailable("private error detail")),
+    (MESSAGE, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "private error detail")),
+    ("Who kept the harbour board minutes?", core.RecallUnavailable("private error detail")),
+    pytest.param(MESSAGE + " The clerk checked the parish ledger." * 60,
+                 core.RecallUnavailable("private error detail"), id="long-typed-message"),
+])
+def test_a_failed_full_content_fetch_keeps_ordinary_previews_only(prompt_hook, monkeypatch, prompt, failure):
+    hook, asked = wired(prompt_hook, monkeypatch)
+    exposed = []
+
+    def unavailable(ids, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(core, "full_contents", unavailable)
+    monkeypatch.setattr(core, "record_exposure", lambda ids, **kw: exposed.extend(ids))
+    out = prompt_hook.run(hook, {"prompt": prompt})
+    assert [a["name"] for a in asked] == (["hedgerow arithmetic"] if MESSAGE in prompt else [])
+    context = out["hookSpecificOutput"]["additionalContext"]
+    assert ROW["content"] in context and HELD["content"] not in context
+    assert ("(long message;" in context) == (len(prompt) > 2000)
+    assert exposed == [ROW["id"]]
+    assert "Store recall failed" not in out["systemMessage"]
+    log = (prompt_hook.log_dir / LOG).read_text()
+    assert "Full content fetch failed" in log and "Recall store unavailable" not in log
+    assert "Using ordinary recall previews" in log
+    assert "private error detail" not in log
+
+
+def test_a_failed_fetch_keeps_name_and_phrase_previews_when_they_are_all_there_is(prompt_hook, monkeypatch):
+    hook = prompt_hook.head()
+    named = dict(HELD, id=UUID.format(8), content="Wren kept the mill accounts.")
+    exposed = []
+
+    def words(name, context, **kwargs):
+        return {"Wren": [named], "hedgerow arithmetic": [HELD]}.get(name, [])
+
+    def unavailable(ids, **kwargs):
+        raise core.RecallUnavailable("private error detail")
+
+    monkeypatch.setattr(core, "_run_sql", lambda sql, **kw: "")
+    monkeypatch.setattr(core, "word_rows", words)
+    monkeypatch.setattr(core, "full_contents", unavailable)
+    monkeypatch.setattr(core, "record_exposure", lambda ids, **kw: exposed.extend(ids))
+    out = prompt_hook.run(hook, {"prompt": 'Did Wren call it "hedgerow arithmetic" in the ledger?'})
+    context = out["hookSpecificOutput"]["additionalContext"]
+    assert 'on="Wren"' in context and 'on="hedgerow arithmetic"' in context
+    assert context.index(named["content"]) < context.index(HELD["content"])
+    assert exposed == [named["id"], HELD["id"]]
+    assert "Store recall failed" not in out["systemMessage"]
+    log = (prompt_hook.log_dir / LOG).read_text()
+    assert "Full content fetch failed" in log and "Using name and phrase previews" in log
+    assert "Using ordinary recall previews" not in log and "private error detail" not in log
 
 
 def test_nothing_is_shown_twice(prompt_hook, monkeypatch):

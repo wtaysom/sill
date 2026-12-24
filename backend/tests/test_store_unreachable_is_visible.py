@@ -1,7 +1,9 @@
 """Store recall failures remain visible while a prompt can continue."""
 
 import json
+import re
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -94,10 +96,9 @@ def test_access_tracking_leaves_time_to_emit_both_sources(recall_hook):
 
 # --- a name or a quoted phrase looked up by itself ---------------------------------------
 #
-# These lookups are extras. They share the one retrieval window, so they never lengthen
-# the hook's worst case, never turn an answered recall into a failed one, and never hide
-# a failed one. Here the hook, fused_recall, word_rows and the transport are all real;
-# only the child process is replaced (the `words` stage of the recall_hook fixture).
+# The recall_hook fixture supplies ordinary results and replaces the child processes
+# for lookups, the full content fetch and exposure accounting. Its simulated clock
+# adds waits across threads. The schedule test below uses real threads instead.
 
 NAMED_PROMPT = 'Ambrose Fenn called it hedgerow arithmetic when the harbour ledgers were sold'
 PHRASE_PROMPT = 'she called it "hedgerow arithmetic" when the harbour ledgers were sold'
@@ -180,26 +181,75 @@ MANY_PHRASES = ('whether "hedgerow arithmetic", "tide table sums", "harbour boar
                 'or "vestry door keys" was the name for it')
 
 
-def test_the_hooks_page_says_what_the_lookups_can_cost(recall_hook):
-    """docs/hooks.md put the cost of a name or a phrase at "one more round of up to four
-    database calls". Counted here through the real hook, on messages with more names and
-    more phrases than are ever asked: six lookups for names, four for phrases, ten for a
-    message with both. Names go recall_core.MAX_WORKERS at a time, and phrases after
-    recall's own rows are back, and each lookup may wait recall_core.NAME_SECONDS: three
-    waits, so twelve seconds on a store that is slow and still answers. The page is held
-    to both numbers."""
+@pytest.mark.parametrize("prompt, keywords", [
+    ("What about Ambrose Fenn?", ["Ambrose", "Fenn"]),
+    ('What about "hedgerow arithmetic"?', ["hedgerow", "arithmetic"]),
+])
+def test_two_keywords_are_logged_but_do_not_trigger_either_lookup(recall_hook, tmp_path, prompt, keywords):
+    payload, calls = recall_hook(prompt=prompt, word_rows=HELD_ROW)
+    log = (tmp_path / "spontaneous-recall.log").read_text()
+    assert f"Keywords (2): {keywords}" in log
+    assert "only 2 topical keywords" in log
+    assert not calls["store"] and "words" not in calls
+    assert "SPONTANEOUS RECALL" not in payload["hookSpecificOutput"]["additionalContext"]
+
+
+def test_six_name_searches_run_four_at_a_time_then_four_phrases(prompt_hook, monkeypatch):
+    """Hold each group at the transport until all its workers arrive. This checks
+    concurrency and timeouts without sleeping through twelve seconds of searches."""
     from scripts import recall_core as core
 
-    made = [len(recall_hook(prompt=prompt)[1].get("words", []))
-            for prompt in (MANY_NAMES, MANY_PHRASES, f"{MANY_NAMES}, and {MANY_PHRASES}")]
-    assert made == [6, 4, 10]
-    waits = -(-made[0] // core.MAX_WORKERS) + -(-made[1] // core.MAX_WORKERS)
-    assert waits * core.NAME_SECONDS == 12
+    hook = prompt_hook.head()
+    hook.input_data = {}
+    lock = threading.Lock()
+    calls = []
+    first, rest, phrases = [threading.Barrier(size, timeout=3) for size in (4, 2, 4)]
+    name_workers = set()
+
+    def transport(sql, **kwargs):
+        if "plainto_tsquery" not in sql:
+            return ""
+        kind = "phrase" if "ILIKE" in sql else "name"
+        with lock:
+            if kind == "name":
+                name_workers.add(threading.get_ident())
+                group = first if len(calls) < 4 else rest
+            else:
+                group = phrases
+            calls.append((kind, kwargs["timeout"]))
+        group.wait()
+        return HELD_ROW
+
+    monkeypatch.setattr(core, "_run_sql", transport)
+    rows = hook.query_memories_vector(f"{MANY_NAMES}, and {MANY_PHRASES}")
+    assert calls == [("name", 4)] * 6 + [("phrase", 4)] * 4
+    assert len(name_workers) == 4
+    assert not any(group.broken for group in (first, rest, phrases))
+    assert [row["id"] for row in rows] == [json.loads(HELD_ROW)["id"]]
+
+
+def test_an_extra_match_can_add_a_content_fetch_and_an_exposure_update(recall_hook):
+    prompt = f"{MANY_NAMES}, and {MANY_PHRASES}"
+    delays = {"contents": 14, "access": 11}
+    _, off = recall_hook(prompt=prompt, delays=delays, word_rows=HELD_ROW,
+                         settings={"SILL_RECALL_NAME_LOOKUPS": "0", "SILL_RECALL_QUOTED_LOOKUPS": "0"})
+    assert "words" not in off and "contents" not in off and "access" not in off
+    payload, calls = recall_hook(prompt=prompt, delays=delays, word_rows=HELD_ROW)
+    assert len(calls["words"]) == 10
+    assert calls["contents"] == [15] and calls["access"] == [10]
+    assert calls["elapsed"] == 24
+    assert "kept the hedgerow arithmetic" in payload["hookSpecificOutput"]["additionalContext"]
+
+
+def test_the_hooks_page_says_what_the_lookups_can_cost():
     page = Path(__file__).resolve().parents[2] / "docs" / "hooks.md"
-    page = " ".join(page.read_text(encoding="utf-8").split())
-    start, end = page.find("These lookups are extras."), page.find("The numbers above")
-    assert 0 <= start < end, "the paragraphs on what the lookups cost have moved"
-    cost = page[start:end]
-    assert "one more round" not in cost
-    assert "up to ten more database calls" in cost
-    assert "up to twelve seconds" in cost
+    _, heading, section = page.read_text(encoding="utf-8").partition("**Cost.**")
+    assert heading
+    cost = " ".join(section.partition("\n**")[0].split())
+    assert re.search(r"\b10 (?:additional |extra )?(?:searches|lookups)\b", cost)
+    assert re.search(r"\bfour at a time\b", cost)
+    assert re.search(r"\b12 seconds\b", cost)
+    assert re.search(r"\b15[- ]second retrieval budget\b", cost)
+    assert re.search(r"\bup to 15 seconds\b", cost)
+    assert re.search(r"\bup to 10 seconds\b", cost)
+    assert f"{recall_host_timeout()}-second" in cost

@@ -13,8 +13,8 @@ break, path, file name or command inside. One word is a word and more is a
 quotation. "The person's own words" is _recall_passages.split_message's rule:
 not a paste, not a ">" line, not a line that opens with an assistant's name and
 a colon, and not the half of a reply line before " — ". Marks are paired over a
-whole run of those words, and a run with an odd number of straight marks is
-passed over: one of them has no partner, and nothing says which.
+whole run of those words. An odd number of straight marks or an opening mark
+just after a letter or digit makes straight pairs ambiguous. Curly pairs stay intact.
 
 What a phrase may bring: nothing when more than five memories hold it (it is
 ordinary speech); both memories when one or two hold it, otherwise the nearest
@@ -34,8 +34,9 @@ from __future__ import annotations
 import re
 from concurrent.futures import ThreadPoolExecutor
 
+from _harness import without_reminders
 from _store import core
-from _recall_passages import split_message
+from _recall_passages import MAX_TEXT, split_message
 
 QUOTED_CALLS = 4        # phrases looked up for one message
 QUOTED_KEY = 5          # a phrase more memories than this hold is ordinary speech
@@ -44,8 +45,9 @@ QUOTED_SHOW = 3         # memories the phrases of one message may add to what is
 QUOTED_WORDS = (2, 6)   # a phrase has this many words
 QUOTED_CHARS = (6, 90)  # and this many characters
 QUOTED_MARKS = 200      # quotation marks read in one run of the person's words
-_NOT_A_PHRASE_RE = re.compile(r"[/\\`]|https?:|[.?!]\s|\s--?\w|\.\w{2,5}$")
-_SENTENCE_END_RE = re.compile(r"[.?!](?:\s|$)")
+_URL_RE = re.compile(r'https?://[^\s"“”<>]*(?<![.?!])', re.I)
+_NOT_A_PHRASE_RE = re.compile(r"[/\\`]|https?:|\[URL\]|[.?!]\s|\s--?\w|\.\w{2,5}$")
+_SENTENCE_END_RE = re.compile(r'[.?!]["”]?(?:\s|$)')
 
 
 def _quoted_spans(own: str) -> list[tuple[int, int, str]]:
@@ -56,12 +58,21 @@ def _quoted_spans(own: str) -> list[tuple[int, int, str]]:
     the closing mark of a long quotation for the opening of the next, and return
     the words between two quotations as a phrase.
     """
+    # With an odd number of straight marks we cannot tell which is unpaired
+    # (an inch sign, for example). Curly marks have distinct openers and closers.
+    openers = ('"', "“") if own.count('"') % 2 == 0 else ("“",)
     spans, at, marks = [], 0, 0
     while marks < QUOTED_MARKS:
-        opens = [i for i in (own.find('"', at), own.find("“", at)) if i >= 0]
+        opens = [i for mark in openers if (i := own.find(mark, at)) >= 0]
         if not opens:
             break
         start = min(opens)
+        if own[start] == '"' and start and own[start - 1].isalnum():
+            # Even two inch signs can look like a pair. Read the run again
+            # with curly marks alone, including any inside a discarded pair.
+            openers = ("“",)
+            spans, at, marks = [], 0, 0
+            continue
         close = own.find('"' if own[start] == '"' else "”", start + 1)
         if close < 0:
             break
@@ -82,6 +93,9 @@ def _own_runs(text) -> list[str]:
     """
     runs: list[str] = []
     prose: list[str] = []
+    # Passage recall turns a URL into words from its path and can swallow the
+    # closing quote. Keep quotation marks, sentence endings and paste tags.
+    text = _URL_RE.sub("[URL]", without_reminders(text[:MAX_TEXT]))
     for quoted, own in split_message(text)[0]:
         if quoted:
             if prose:
@@ -106,13 +120,6 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
     low, high = QUOTED_WORDS
     short, long = QUOTED_CHARS
     for own in _own_runs(text):
-        if own.count('"') % 2:
-            # A straight mark opens a quotation or closes one, and only its place among
-            # the others says which. With an odd number of them one has no partner (a
-            # quotation never closed, an inch sign), and every pair after it would be
-            # the words between two quotations. The whole run is passed over, and any
-            # phrase in it is not looked up.
-            continue
         for opened, closed, inside in _quoted_spans(own):
             phrase = inside.strip().rstrip(".,;:!?").strip()
             if ("\n" in inside or not short <= len(phrase) <= long
@@ -124,7 +131,8 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
             # The sentence round it: back to the last sentence end, on to the next one.
             ends = [m.end() for m in _SENTENCE_END_RE.finditer(own, 0, opened)]
             start = ends[-1] if ends else 0
-            after = _SENTENCE_END_RE.search(own, closed)
+            # The last full stop may be just inside the closing quotation mark.
+            after = _SENTENCE_END_RE.search(own, closed - 2)
             stop = after.end() if after else len(own)
             out.append((phrase, own[max(start, opened - 400):min(stop, closed + 400)].strip()))
             if len(out) >= limit:

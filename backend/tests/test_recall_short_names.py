@@ -85,10 +85,13 @@ def test_a_persons_own_common_names_are_left_out_too():
 
 
 def test_bounded_on_a_long_run_of_capitals():
-    evil = "a" * 50_000 + " " + "-".join(["Word"] * 500) + " Mentioning Hartwell."
+    evil = "Ask Hartwell about " + "-".join(["Word"] * 500) + " and Fenn."
     started = time.monotonic()
     looks = core.extract_rare_names(evil)
     assert time.monotonic() - started < 0.5
+    assert ("Hartwell", "Hartwell") in looks
+    assert any(look.startswith("Word-Word-") for look, _ in looks)
+    assert ("Fenn", "Fenn") not in looks
     assert len(looks) <= core.SHORT_NAME_CALLS
     assert len(core.extract_rare_names("We asked Hartwell, Oake, Wren, Cole and Fenn.", limit=2)) == 2
     assert core.extract_rare_names("We asked Hartwell.", limit=0) == []
@@ -130,13 +133,64 @@ def test_the_last_place_goes_to_a_rare_name_asked_beside_the_opening_of_the_mess
     assert asked and all(context == prompt[:500].strip() for _, context in asked)
 
 
-def test_the_surname_is_tried_when_the_pair_finds_nothing():
+def test_the_surname_fallback_labels_only_the_surname():
     def words(name, context=""):
         return [_mem("fenn-row", matches=3, score=0.31)] if name == "Fenn" else []
 
     out = core.fused_recall("Ask Ambrose Fenn about the ledgers.", fetch=six, limit=5, words=words)
     assert out[4]["id"] == "fenn-row"
-    assert out[4]["name"] == "Ambrose Fenn"
+    assert out[4]["name"] == "Fenn"
+
+
+@pytest.mark.parametrize("prompt", [
+    "Compare Ambrose Fenn and Lettice Fenn on the lease.",
+    "I asked Ambrose Fenn — What did Lettice Fenn say about the lease?",
+])
+def test_two_mid_sentence_names_with_the_same_surname_get_no_surname_lookup(prompt):
+    looks = core.extract_rare_names(prompt)
+    assert {term for term, _ in looks} == {"Ambrose Fenn", "Lettice Fenn"}
+
+
+def test_an_opener_in_the_other_half_of_a_reply_can_rule_out_the_surname():
+    prompt = "I wrote to Ambrose Fenn — Remind Fenn about the ledger."
+    assert core.extract_rare_names(prompt) == [
+        ("Remind Fenn", "Remind Fenn"), ("Ambrose Fenn", "Ambrose Fenn")]
+
+
+@pytest.mark.parametrize("prompt, owner, other", [
+    ("I wrote to Ambrose Fenn last week. Remind Fenn about the ledger for the mill.",
+     "Ambrose Fenn", "Remind Fenn"),
+    ("Remind Fenn about the ledger. Email Fenn the minutes too.", "Remind Fenn", "Email Fenn"),
+    ("Ambrose Fenn and Lettice Fenn signed the lease.", "Lettice Fenn", "Ambrose Fenn"),
+])
+def test_a_sentence_opener_with_a_known_surname_keeps_the_fallback(prompt, owner, other):
+    assert core.extract_rare_names(prompt) == [(owner, owner), (other, other), ("Fenn", owner)]
+
+    def words(name, context=""):
+        return [_mem("fenn-row", matches=1)] if name == "Fenn" else []
+
+    out = core.fused_recall(prompt, fetch=six, words=words)
+    assert (out[-1]["id"], out[-1]["name"]) == ("fenn-row", "Fenn")
+
+
+def test_repeating_the_same_full_name_still_allows_a_surname_lookup():
+    looks = core.extract_rare_names("Ask Ambrose Fenn whether Ambrose Fenn's signature is genuine.")
+    assert [term for term, _ in looks] == ["Ambrose Fenn", "Fenn"]
+
+
+def test_a_surname_used_later_as_a_first_name_preserves_both_pairs():
+    prompt = "Ambrose Fenn grew turnips. I asked Fenn Cole about the lease."
+    assert set(core.extract_rare_names(prompt)) == {
+        ("Ambrose Fenn", "Ambrose Fenn"), ("Fenn", "Ambrose Fenn"),
+        ("Fenn Cole", "Fenn Cole"), ("Cole", "Fenn Cole"),
+    }
+
+
+@pytest.mark.parametrize("later", ["", " I asked Lettice to return.", " I asked Ambrose and Lettice to return."])
+def test_later_first_names_do_not_change_which_opening_pair_gets_the_surname(later):
+    prompt = "Ambrose Fenn signed the deed. Lettice Fenn objected." + later
+    assert core.extract_rare_names(prompt) == [
+        ("Ambrose Fenn", "Ambrose Fenn"), ("Lettice Fenn", "Lettice Fenn"), ("Fenn", "Ambrose Fenn")]
 
 
 def test_a_common_word_and_a_far_row_bring_nothing():
@@ -166,13 +220,42 @@ def test_a_name_few_memories_hold_takes_the_place_before_a_commoner_one():
     assert out[4]["name"] == "Hartwell"
 
 
-def test_a_row_both_found_keeps_its_place_and_says_which_name():
+def test_a_row_both_found_moves_up_once_and_keeps_its_original_score():
     def words(name, context=""):
         return [_mem("vec1", matches=2, score=0.5)] if name == "Hartwell" else []
 
     out = core.fused_recall("Remember Hartwell and the blue clay.", fetch=six, limit=5, words=words)
-    assert sorted(row["id"] for row in out) == ["vec0", "vec1", "vec2", "vec3", "vec4"]
-    assert [row.get("name") for row in out if row["id"] == "vec1"] == ["Hartwell"]
+    assert [row["id"] for row in out] == ["vec1", "vec0", "vec2", "vec3", "vec4"]
+    assert out[0]["name"] == "Hartwell" and out[0]["score"] == 0.40
+
+
+def test_the_ranking_bonus_lifts_a_third_place_match_past_both_leaders():
+    prompt = "Ask Hartwell about the blue clay."
+
+    def fetch(fn, text):
+        if text != prompt:
+            return []
+        return [_mem(mid) for mid in (("a", "b", "c") if fn == "fast" else ("b", "a"))]
+
+    def words(name, context=""):
+        return [_mem("c", matches=1)]
+
+    # Both leaders have 1/61 + 1/62. The name's 1/61 plus c's 1/63 falls short without the bonus.
+    assert [r["id"] for r in core.fused_recall(prompt, fetch=fetch)] == ["a", "b", "c"]
+    assert [r["id"] for r in core.fused_recall(prompt, fetch=fetch, words=words)] == ["c", "a", "b"]
+
+
+def test_two_names_alone_do_not_earn_the_bonus_for_an_ordinary_match():
+    def fetch(fn, text):
+        return [_mem("ordinary")] if fn == "fast" else []
+
+    def words(name, context=""):
+        return [_mem("both-names", matches=1, score=0.48)]
+
+    # Three fast searches outweigh two name searches. A bonus on the second
+    # name would put the row found only by names first.
+    out = core.fused_recall("Compare Hartwell and Oake on the lease.", fetch=fetch, words=words)
+    assert [row["id"] for row in out] == ["ordinary", "both-names"]
 
 
 def test_a_lookup_that_raises_or_answers_junk_leaves_recall_as_it_was():
@@ -246,14 +329,40 @@ def test_past_the_deadline_no_name_is_looked_up():
     assert asked == []
 
 
-def test_a_limit_of_three_reserves_the_third_place_and_a_limit_of_one_reserves_none():
+def test_a_limit_of_two_or_more_reserves_the_last_place():
     def words(name, context=""):
         return [_mem("wren-row", matches=2, score=0.48)] if name == "Wren" else []
 
     prompt = "Remember Wren and the slip on the north face."
     assert [r["id"] for r in core.fused_recall(prompt, fetch=six, limit=3, words=words)] == ["vec0", "vec1", "wren-row"]
     assert [r["id"] for r in core.fused_recall(prompt, fetch=six, limit=2, words=words)] == ["vec0", "wren-row"]
-    assert [r["id"] for r in core.fused_recall(prompt, fetch=six, limit=1, words=words)] == ["vec0"]
+
+
+def test_a_limit_of_one_skips_name_searches_when_ordinary_recall_has_a_winner():
+    asked = []
+
+    def words(name, context=""):
+        asked.append(name)
+        return [_mem("vec1", matches=2, score=0.48)]
+
+    prompt = "Remember Wren and the slip on the north face."
+    plain = core.fused_recall(prompt, fetch=six, limit=1)
+    assert [row["id"] for row in plain] == ["vec0"]
+    assert core.fused_recall(prompt, fetch=six, limit=1, words=words) == plain
+    assert asked == []
+
+
+@pytest.mark.parametrize("holders, similarity", [(12, 0.60), (2, 0.36)])
+def test_a_limit_of_one_gives_an_empty_place_to_the_priority_name(holders, similarity):
+    def words(name, context=""):
+        if name == "Oake":
+            return [_mem("aaa", matches=holders, score=similarity)]
+        if name == "Hartwell":
+            return [_mem("zzz", matches=2, score=0.50)]
+        return []
+
+    out = core.fused_recall("Compare Oake and Hartwell on the lease.", fetch=lambda *_: [], limit=1, words=words)
+    assert [(row["id"], row["name"]) for row in out] == [("zzz", "Hartwell")]
 
 
 def test_the_number_of_lookups_can_be_turned_down_or_off():
@@ -331,7 +440,8 @@ def test_the_hook_looks_a_name_up_and_says_which_name_brought_the_memory(prompt_
     assert all(kwargs["timeout"] == core.NAME_SECONDS for _, kwargs in names)
     assert all(0 < kwargs["deadline"] - time.monotonic() <= 15 for _, kwargs in names)
     log = (prompt_hook.log_dir / "spontaneous-recall.log").read_text()
-    assert "Names: 1 memories for ['Ambrose Fenn']" in log
+    assert "Names matched: 1" in log
+    assert "Ambrose" not in log and "Fenn" not in log
     assert "error" not in log.lower() and "unavailable" not in log.lower()
 
 
@@ -353,6 +463,22 @@ def test_a_name_lookup_that_could_not_answer_is_logged_as_that_and_recall_stands
     log = (prompt_hook.log_dir / "spontaneous-recall.log").read_text()
     assert "Name lookup could not complete" in log
     assert "Recall store unavailable" not in log
+
+
+def test_a_failed_content_fetch_restores_the_row_a_name_displaced(prompt_hook, monkeypatch):
+    hook = prompt_hook.head()
+    hook.input_data = {}
+    stores(monkeypatch)
+
+    def contents(ids, **kwargs):
+        if NAMED["id"] in ids:
+            raise core.RecallUnavailable("unavailable")
+        return {}
+
+    monkeypatch.setattr(core, "full_contents", contents)
+    rows = hook.query_memories_vector(PROMPT)
+    assert [row["id"] for row in rows] == [row["id"] for row in MAIN]
+    assert "Full content fetch failed" in (prompt_hook.log_dir / "spontaneous-recall.log").read_text()
 
 
 def test_the_whole_hook_prints_the_name(prompt_hook, monkeypatch):

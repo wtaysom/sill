@@ -48,10 +48,10 @@ def test_nothing_to_ask_is_no_statement_and_no_call(monkeypatch, name, context):
 
 def test_a_name_is_asked_as_search_reads_it_and_a_phrase_letter_for_letter_as_well():
     plain = core.word_sql("Ambrose Fenn", "some context")
-    literal = core.word_sql("cheap for you", "some context", literal=True)
+    literal = core.word_sql("late for you", "some context", literal=True)
     assert "ILIKE" not in plain
     assert "m.content_tsv @@ q.t" in plain
-    assert "m.content ILIKE '%cheap for you%' ESCAPE '\\'" in literal
+    assert "m.content ILIKE '%late for you%' ESCAPE '\\'" in literal
     # Search alone counts for a phrase only when more than one of its words is kept.
     assert "numnode(q.t) > 1 AND m.content_tsv @@ q.t" in literal
 

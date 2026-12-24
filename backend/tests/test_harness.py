@@ -481,6 +481,11 @@ def test_typed_text_takes_what_was_typed_out_of_a_front_ends_wrapper(wrapped):
     assert h.typed_text(wrapped) == TYPED_BODY
 
 
+def test_typed_text_keeps_the_paste_tags_when_a_request_follows():
+    message = "<pasted_content>A</pasted_content>\nrequest"
+    assert h.typed_text(message) == message
+
+
 def test_typed_text_reads_a_wrapped_paste_with_long_runs_of_spaces_in_linear_time():
     """A pattern with a lazy body and a `\\s*` tail tries every split of every
     run of whitespace: 200,000 characters in runs of 1,000 spaces took four

@@ -218,13 +218,14 @@ def _with_quoted_phrases(rows, prompt, deadline):
     if deadline - time.monotonic() <= 0:
         return rows
     try:
-        if not typed_by_a_person(own_words(prompt)):
+        body = typed_text(own_words(prompt))
+        if body is None:
             return rows
         extra = recall_phrases.quoted_rows(
-            typed_body(prompt), _lookup('Quoted-phrase', deadline, literal=True),
+            body, _lookup('Quoted-phrase', deadline, literal=True),
             shown=[row.get('id') for row in rows], lookups=QUOTED_LOOKUPS)
         if extra:
-            log(f"Quoted phrases: {len(extra)} memories for {sorted({row['name'] for row in extra})}")
+            log(f"Quoted phrases matched: {len({row['name'] for row in extra})}")
         return rows + extra
     except Exception as exc:
         log(f'Quoted-phrase lookup error: {type(exc).__name__}')
@@ -260,23 +261,36 @@ def query_memories_vector(prompt, keywords=None):
                 return []
             if not rows:
                 log('Passage recall found nothing; asking with the opening of the message')
-        if not rows:
+        if rows:
+            ordinary_rows = rows
+        else:
+            # Save the original ranking too. A name can displace its last row.
+            ordinary_rows = []
             rows = core.fused_recall(prompt, core.previous_turn(input_data.get('transcript_path', '')),
                 keywords=keywords, limit=MAX_MEMORIES, fast_min_similarity=FAST_MIN_SCORE,
                 deadline=deadline, words=_lookup('Name', deadline) if NAME_LOOKUPS else None,
-                name_lookups=NAME_LOOKUPS, common_names=COMMON_NAMES, log=log)[:MAX_MEMORIES]
-            named = sorted({row['name'] for row in rows if row.get('name')})
+                name_lookups=NAME_LOOKUPS, common_names=COMMON_NAMES, log=log,
+                ordinary_rows=ordinary_rows)[:MAX_MEMORIES]
+            named = {row['name'] for row in rows if row.get('name')}
             if named:
-                log(f"Names: {sum(1 for row in rows if row.get('name'))} memories for {named}")
+                log(f"Names matched: {len(named)}")
         rows = _with_quoted_phrases(rows, prompt, deadline)
-        contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
-        return [dict(row, content=core.focus_snippet(
-                    contents.get(row['id'], row['content']),
-                    _snippet_terms(row, keywords, contents.get(row['id'], row['content']))))
-                for row in rows]
     except core.RecallUnavailable:
         log('Recall store unavailable')
         return None
+    try:
+        contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
+    except Exception as exc:
+        # Even a decoding error in an extra row must leave ordinary recall intact.
+        source = "ordinary recall" if ordinary_rows else "name and phrase"
+        log(f'Full content fetch failed ({type(exc).__name__}). Using {source} previews.')
+        rows, contents = ordinary_rows or rows, {}
+    results = []
+    for row in rows:
+        content = contents.get(row['id'], row['content'])
+        terms = _snippet_terms(row, keywords, content)
+        results.append(dict(row, content=core.focus_snippet(content, terms)))
+    return results
 
 
 extract_keywords = core.extract_keywords
@@ -596,7 +610,7 @@ def build_time_header(session_id: str, project: str, *, typed: bool = True,
 # Main execution
 try:
     input_data = json.load(sys.stdin)
-except json.JSONDecodeError:
+except (ValueError, RecursionError):
     sys.exit(0)
 if not isinstance(input_data, dict):
     # Valid JSON that isn't an object (e.g. a bare array) is exactly as

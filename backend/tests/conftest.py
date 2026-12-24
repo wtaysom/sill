@@ -62,6 +62,14 @@ def recall_hook(monkeypatch, capsys, tmp_path):
                 calls.setdefault("words", []).append(timeout)
                 spend("words", args, timeout)
                 return subprocess.CompletedProcess(args, 0, word_rows, "")
+            if args[0] == "docker" and "SELECT id::text,content FROM public.memories" in args[-1]:
+                calls.setdefault("contents", []).append(timeout)
+                spend("contents", args, timeout)
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args[0] == "docker" and "UPDATE public.memories SET access_count" in args[-1]:
+                calls.setdefault("access", []).append(timeout)
+                spend("access", args, timeout)
+                return subprocess.CompletedProcess(args, 0, "", "")
             raise AssertionError(f'Unexpected subprocess: {args}')
 
         from scripts import recall_core as core
@@ -96,13 +104,6 @@ def recall_hook(monkeypatch, capsys, tmp_path):
             spend('clock', [], kwargs['timeout'])
             return []
 
-        def exposure(ids, **kwargs):
-            if ids:
-                try:
-                    spend('access', [], max(0, min(10, kwargs['deadline']-time.monotonic())))
-                except subprocess.SubprocessError:
-                    raise core.RecallUnavailable('unavailable') from None
-
         with monkeypatch.context() as patch:
             for name in tuple(os.environ):
                 if name.startswith(("SILL_", "CLAUDE_")):
@@ -113,8 +114,6 @@ def recall_hook(monkeypatch, capsys, tmp_path):
                 patch.setenv(name, value)
             patch.setattr(subprocess, "run", fake_run)
             patch.setattr(core, 'fused_recall', fused)
-            patch.setattr(core, 'full_contents', lambda *a, **kw: {})
-            patch.setattr(core, 'record_exposure', exposure)
             patch.setattr(_store, 'query', clock)
             if delays is not None:
                 patch.setattr(time, "monotonic", lambda: elapsed)

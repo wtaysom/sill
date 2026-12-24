@@ -79,25 +79,33 @@ def test_the_memory_that_holds_a_name_comes_back_with_the_count_and_archiving_re
 
 def test_every_holder_is_counted_and_only_the_nearest_are_returned(db, monkeypatch):
     core, errors = lookups_through(db, monkeypatch)
-    name = "Hartwell" + uuid4().hex[:10]
-    held = mint(db, *[f"{name} wrote letter number {k} to the directors." for k in range(4)])
-    rows = core.word_rows(name, "the contractor's letters")
-    assert len(rows) == 2 and {row["id"] for row in rows} <= set(held)
+    with db.cursor() as cur:
+        cur.execute(ASIDE_EMBEDDING)
+    name = "Hartwell"
+    context = "topic01 The contractor's letters to the directors."
+    _, aside, _, nearest = mint(
+        db,
+        "topic02 Hartwell drew a map of the orchard.",
+        "topic01 aside Hartwell copied the first letter.",
+        "topic03 Hartwell sold his fishing boat.",
+        "topic01 Hartwell wrote to the directors.")
+    rows = core.word_rows(name, context)
+    assert [row["id"] for row in rows] == [nearest, aside]
     assert {row["matches"] for row in rows} == {4}
-    assert len(core.word_rows(name, "the contractor's letters", limit=10)) == 4
+    assert len(core.word_rows(name, context, limit=10)) == 4
     assert not errors
 
 
 def test_a_phrase_is_found_letter_for_letter(db, monkeypatch):
     core, errors = lookups_through(db, monkeypatch)
     tag = uuid4().hex[:10]
-    hyphen, capitals, apart, one_word, cheap, percent, lookalike, slash = mint(
+    hyphen, capitals, apart, one_word, late, percent, lookalike, slash = mint(
         db,
         f"She called it tide-table arithmetic in her note {tag}.",
         f"TIDE-TABLE ARITHMETIC was the heading {tag}.",
         f"The arithmetic of a tide table is simple {tag}.",
-        f"It is cheap for you {tag}, said the ferryman.",
-        f"A cheap ticket for the Tuesday crossing {tag}.",
+        f"The last ferry is too late for you {tag}, said the miller.",
+        f"The ferry ran late on market day {tag}.",
         f"The yield was 100% a_b in the ledger {tag}.",
         f"The yield was 1000 axb in the ledger {tag}.",
         f"She filed it under back\\slash here {tag}.")
@@ -107,11 +115,11 @@ def test_a_phrase_is_found_letter_for_letter(db, monkeypatch):
         return {row["id"] for row in core.word_rows(phrase, context, limit=10, **kwargs)}
 
     assert ids("tide-table arithmetic", literal=True) == {hyphen, capitals}
-    # One word that search keeps ("cheap"): as a name it matches every memory with that
+    # One word that search keeps ("late"): as a name it matches every memory with that
     # word; as a phrase only the memory that holds the phrase itself.
-    assert ids("cheap for you") == {one_word, cheap}
-    assert ids("cheap for you", literal=True) == {one_word}
-    assert core.word_rows("cheap for you", context, literal=True)[0]["matches"] == 1
+    assert ids("late for you") == {one_word, late}
+    assert ids("late for you", literal=True) == {one_word}
+    assert core.word_rows("late for you", context, literal=True)[0]["matches"] == 1
     # LIKE's wildcards and its escape character match only themselves.
     assert ids("100% a_b", literal=True) == {percent}
     assert ids("back\\slash here", literal=True) == {slash}
