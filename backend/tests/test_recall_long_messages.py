@@ -523,7 +523,8 @@ def test_a_memory_count_of_zero_skips_store_recall_for_a_long_message_too(prompt
 
 def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook):
     out = prompt_hook.head().format_results([dict(PASSAGE_ROW)], [])
-    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories (long message; on= is the part each was recalled for):")
+    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories "
+                          "(long message; on= is the part, the name or the phrase each was recalled for):")
     hint = PASSAGE_ROW["passage_text"].replace('"', "'")[:60]      # one line: sixty characters, quotes made safe
     assert hint == "You said the 'ledgers' were burned — They were sold to a dea"
     assert f' on="{hint}…"]' in out

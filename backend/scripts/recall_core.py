@@ -495,14 +495,220 @@ def word_rows(name, context, limit: int = WORD_ROWS, *, timeout: float = NAME_SE
     return rows
 
 
+SHORT_NAME_CALLS = 6      # names looked up for one message
+NAME_RARE = 20            # a name more memories than this hold is a common word
+NAME_KEY = 5              # a name this many or fewer hold comes first, with the lower floor
+NAME_FLOOR = 0.27         # cosine floor between a key name's memory and the message
+NAME_FLOOR_COMMON = 0.35  # the floor for a name 6 to NAME_RARE memories hold
+NAME_TAKE = 2             # memories kept for one name
+# Model and vendor names: capitalised in every message about them, and held by far too
+# many memories to be worth a lookup. A person's own name and the name they gave their
+# instance are not known here: callers pass them as `common` (SILL_RECALL_COMMON_NAMES).
+NAME_COMMON = frozenset(
+    "sill claude codex chatgpt gemini opus sonnet anthropic openai llm llms ai ais code gpt".split()
+)
+NAME_STOP = frozenset(
+    "the this that these those there then they them what when where which with from have "
+    "your you and but for not are was were will would could should can its it's i'm i've "
+    "here also just very some into about over after before because while she her him his who how why".split()
+)
+# First words of a sentence that are not half of a name: "Ask Ambrose" is not a pair.
+NAME_STARTERS = frozenset(
+    "actually add again all almost already although always another any anyway ask back basically "
+    "being both bring call came check close come compare consider continue could currently dear "
+    "did does doing done each either else enough even ever every everyone everything exactly "
+    "feel find first follow found get give given giving going good got great had has having "
+    "hello help hence hey hi honestly hope however imagine instead keep kept kind know known "
+    "last later least leave let lets like likely list little look looking make making many maybe "
+    "meanwhile might mind more most much must need neither never new next nice note nothing now "
+    "okay old once one only open other otherwise our out own part perhaps pick please point "
+    "probably put quite rather read reading really recall remember right run running said same "
+    "saw say saying search see seem seems seen send sent set several share shared short show "
+    "showing shown since small something sometimes soon sorry start started still stop such "
+    "sure take taking talk tell thank thanks their think thinking though thought through today "
+    "told tomorrow too took tried true try trying turn two under unless until upon use used "
+    "using usually wait want wanted way well went wish without won wonder work working write "
+    "writing wrong wrote yeah yep yes yesterday yet".split()
+)
+_NAME_TAG_RE = re.compile(r"</?pasted_content[^>\n]{0,200}>")
+_NAME_URL_RE = re.compile(r"https?://\S+")
+_NAME_PATH_RE = re.compile(r"(?<!\S)\S*[/\\`]\S*")
+_NAME_WORD_RE = re.compile(r"[A-Za-z][\w'’-]{2,}")
+_NAME_PAIR_RE = re.compile(r"\b([A-Z][\w'’-]{1,40}) (?=([A-Z][\w'’-]{1,40})\b)")
+_CONTRACTION_RE = re.compile(r"(?:n['’]t|['’](?:re|ve|ll|d|m))$", re.I)
+
+
+def _strip_possessive(word: str) -> str:
+    return re.sub(r"['’]s$", "", word).strip("'-’")
+
+
+def _is_name_token(word: str, lower: set, common) -> bool:
+    if (not word or len(word) < 3 or word.lower() in NAME_STOP or word.lower() in lower
+            or not word[:1].isupper()):
+        return False
+    if word.casefold() in common or word.startswith(("I'", "I’")) or (word.isupper() and len(word) > 4):
+        return False
+    return not _CONTRACTION_RE.search(word)
+
+
+def _mid_sentence_names(doc: str, common, limit: int = 20) -> list[str]:
+    """Capitalised in mid-sentence and never written in lower case in `doc`."""
+    count, first, mid = {}, {}, set()
+    lower = set(re.findall(r"\b[a-z][\w'-]+", doc))
+    for i, match in enumerate(_NAME_WORD_RE.finditer(doc)):
+        word = _strip_possessive(match.group(0))
+        if not _is_name_token(word, lower, common):
+            continue
+        before = doc[max(0, match.start() - 3):match.start()].rstrip(' "“(*')
+        if before and before[-1] not in ".!?:\n#>=":
+            mid.add(word)
+        count[word] = count.get(word, 0) + 1
+        first.setdefault(word, i)
+    return sorted((w for w in count if w in mid), key=lambda w: (-count[w], first[w]))[:limit]
+
+
+def extract_rare_names(text, limit: int = SHORT_NAME_CALLS, common=()) -> list[tuple[str, str]]:
+    """(what to look up, the name it stands for) for the names in a message, at most `limit`.
+
+    A name is a word capitalised in mid-sentence that the message never writes
+    in lower case. Two adjacent ones are one name, with a possessive stripped
+    ("Ambrose Fenn's" is "Ambrose Fenn"), and the surname follows as a second
+    try for when the pair finds nothing. The first word of a sentence is not a
+    name by itself (too many ordinary words open one), but it pairs with a name
+    straight after it unless it is a common opener: "Tobias Wren doesn't..." is
+    "Tobias Wren", and "Ask Ambrose Fenn" is still "Ambrose Fenn".
+
+    On a reply line the half after " — " is the person's own and comes first;
+    the half before it quotes what they are answering (the rule the long-message
+    path uses). Paths, URLs, model and vendor names, and the words in `common`
+    are left out. Only the first 2,000 characters are read.
+    """
+    if not isinstance(text, str) or not text.strip() or limit <= 0:
+        return []
+    common = NAME_COMMON | {word.casefold() for word in common if isinstance(word, str)}
+    cleaned = _NAME_PATH_RE.sub(" ", _NAME_URL_RE.sub(" ", _NAME_TAG_RE.sub(" ", text[:2000])))
+    own_parts, quoted_parts = [], []
+    for line in cleaned.split("\n"):
+        if " — " in line:
+            quoted, own = line.split(" — ", 1)
+            quoted_parts.append(quoted)
+            own_parts.append(own)
+        else:
+            own_parts.append(line)
+
+    def plan(segment: str) -> list[tuple[str, str]]:
+        found = list(dict.fromkeys(_mid_sentence_names(segment, common)))
+        if not found:
+            return []
+        found_set = set(found)
+        lower = set(re.findall(r"\b[a-z][\w'-]+", segment))
+        raw_pairs = [(_strip_possessive(a), _strip_possessive(b)) for a, b in _NAME_PAIR_RE.findall(segment)]
+        pairs, claimed = [], set()
+        for a, b in raw_pairs:              # two names in mid-sentence
+            if a in found_set and b in found_set:
+                pairs.append(f"{a} {b}")
+                claimed.update((a, b))
+        for a, b in raw_pairs:              # a sentence's first word and the name after it
+            if b in found_set and a not in found_set and b not in claimed:
+                if _is_name_token(a, lower, common) and a.lower() not in NAME_STARTERS:
+                    pairs.append(f"{a} {b}")
+                    claimed.add(b)
+        for pair in dict.fromkeys(pairs):
+            a, b = pair.split(" ", 1)
+            at = next((i for i, w in enumerate(found) if w in (a, b)), len(found))
+            found = [w for w in found if w != a and w != b]
+            found.insert(min(at, len(found)), pair)
+        tries = [(name, name) for name in found]
+        return tries + [(name.split(" ", 1)[1], name) for name in found if " " in name]
+
+    out, seen = [], set()
+    for segment in ("\n".join(own_parts), "\n".join(quoted_parts)):
+        for look, name in plan(segment):
+            if look not in seen:
+                seen.add(look)
+                out.append((look, name))
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def counted_rows(found) -> list[dict]:
+    """The rows of a name or phrase lookup that carry an id, a count of holders and a
+    finite nearness; anything else an injected lookup answered is dropped."""
+    if not isinstance(found, list):
+        return []
+    out = []
+    for row in found:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            continue
+        try:
+            matches, score = int(row["matches"]), float(row["score"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if matches >= 1 and math.isfinite(score):
+            out.append(dict(row, matches=matches, score=score))
+    return out
+
+
+def _named_rows(text: str, words, lookups: int, common, deadline: float | None):
+    """[(name, whether few memories hold it, its rows over the floor)] for a message.
+
+    Each name is looked up alone with `words(name, context=...)`, MAX_WORKERS at a
+    time, beside the opening of the message: the very string fused_subqueries()
+    asks with, which the fast lane has just embedded as a query. A lookup that
+    raises loses its own name and nothing else.
+    """
+    looks = extract_rare_names(text, lookups, common)
+    context = text[:500].strip()
+    if not looks or not context or (deadline is not None and deadline <= time.monotonic()):
+        return []
+
+    def look(job):
+        try:
+            return counted_rows(words(job[0], context=context))
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        answers = list(pool.map(look, looks))
+    by_name: dict[str, list[dict]] = {}
+    for (_, name), found in zip(looks, answers):     # the surname only when the pair found nothing
+        if name not in by_name or (not by_name[name] and found):
+            by_name[name] = found
+    out = []
+    for name, found in by_name.items():
+        if not found or found[0]["matches"] > NAME_RARE:
+            continue
+        key = found[0]["matches"] <= NAME_KEY
+        floor = NAME_FLOOR if key else NAME_FLOOR_COMMON
+        rows = [row for row in found if row["score"] >= floor][:NAME_TAKE]
+        if rows:
+            out.append((name, key, rows))
+    return out
+
+
 def fused_recall(text: str, previous: str = '', fetch=recall_rows,
                  keywords: list[str] | None = None, limit: int = 5,
-                 fast_min_similarity: float = .25, *, deadline: float | None = None) -> list[dict]:
+                 fast_min_similarity: float = .25, *, deadline: float | None = None,
+                 words=None, name_lookups: int = SHORT_NAME_CALLS, common_names=(),
+                 log=None) -> list[dict]:
     """Fuse distinct lanes with RRF k=60, retaining the selected row's score.
 
     Production uses at most four bounded child transports and one overall
     deadline. An injected fetch is a synchronous cooperative offline seam:
     callers must return; arbitrary Python callbacks cannot safely be cancelled.
+
+    With `words` (in production word_rows, bound to the caller's deadline) the
+    names in the message are looked up one by one as well, up to `name_lookups`
+    of them (extract_rare_names; `common_names` are left out). A name more than
+    NAME_RARE memories hold brings nothing. Up to NAME_TAKE memories near enough
+    to the message join the fusion for each other name, each row carrying `name`
+    and, when only the lookup found it, cosine similarity as its `score`. If
+    fusion leaves the best of them out, it is given the last of `limit` places;
+    a limit of one keeps recall's own first row. Names are an extra: they are
+    not looked up when every lane failed or the deadline has passed, a lookup
+    that fails loses its own name, and a fault in this half is told to `log`
+    and leaves the fusion as it was. Without `words` nothing here changes.
     """
     if not text.strip() or limit <= 0:
         return []
@@ -550,4 +756,27 @@ def fused_recall(text: str, previous: str = '', fetch=recall_rows,
             seen.add(mid)
             scores[mid] = scores.get(mid,0) + 1/(FUSION_K + len(seen))
             records.setdefault(mid,row)
-    return [records[mid] for mid in sorted(scores,key=lambda mid:(-scores[mid],mid))[:limit]]
+    name_of, best_named = {}, []
+    if callable(words) and name_lookups > 0:
+        try:
+            fused_scores, fused_records = dict(scores), dict(records)
+            for name, key, rows in _named_rows(text, words, name_lookups, common_names, deadline):
+                for rank, row in enumerate(rows, 1):
+                    mid = row['id']
+                    # A memory recall found as well is lifted; one only the name found joins the list.
+                    lift = 2/(FUSION_K + 1) if mid in fused_scores else 0
+                    fused_scores[mid] = fused_scores.get(mid,0) + lift + 1/(FUSION_K + rank)
+                    fused_records.setdefault(mid,row)
+                    name_of.setdefault(mid,name)
+                    best_named.append((not key, -row['score'], mid))
+            scores, records = fused_scores, fused_records
+        except Exception as exc:
+            name_of, best_named = {}, []
+            if callable(log):
+                log(f'Name lookups error: {type(exc).__name__}')
+    ordered = sorted(scores,key=lambda mid:(-scores[mid],mid))[:limit]
+    if best_named and limit >= 2:
+        best = min(best_named)[2]
+        if best not in ordered:
+            ordered = ordered[:limit-1] + [best]
+    return [dict(records[mid],name=name_of[mid]) if mid in name_of else records[mid] for mid in ordered]

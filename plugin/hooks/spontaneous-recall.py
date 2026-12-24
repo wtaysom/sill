@@ -10,7 +10,8 @@ This hook handles the "Recall" step by injecting relevant memories.
 Queries two sources:
 1. sill (hybrid_recall / fast_recall) - semantic memories via vector + full-text search.
    A typed message over 2,000 characters is recalled for passage by passage
-   (_recall_passages.py); anything shorter through recall_core.fused_recall().
+   (_recall_passages.py); anything shorter through recall_core.fused_recall(),
+   which also looks up each rare name in the message by itself.
 2. episodic-memory (optional) - conversation history via keyword search
    Enabled only when SILL_EPISODIC_MEMORY_PATH is set and the CLI exists.
 
@@ -69,6 +70,11 @@ MAX_MEMORIES = _env_int("SILL_RECALL_MAX_MEMORIES", 5, 50)
 MAX_CONVERSATIONS = _env_int("SILL_RECALL_MAX_CONVERSATIONS", 2, 50)
 MIN_QUERY_LENGTH = _env_int("SILL_RECALL_MIN_QUERY_LENGTH", 20, 10_000)
 FAST_MIN_SCORE = _store.recall_min_similarity()
+# A rare name in a message is also looked up by itself. Zero turns that off.
+NAME_LOOKUPS = _env_int("SILL_RECALL_NAME_LOOKUPS", 6, 6)
+# Capitalised words that are not worth a lookup in this store: the person's own name, the
+# name they gave their instance. Commas or spaces between them; case does not matter.
+COMMON_NAMES = tuple(word for word in re.split(r"[,\s]+", os.environ.get("SILL_RECALL_COMMON_NAMES", "")) if word)
 
 # Quiet mode hides the visible result list. The time header, failure warning,
 # and model context still appear.
@@ -150,11 +156,35 @@ def _passage_rows(prompt, deadline):
         return []
 
 
-def _snippet_terms(row, keywords):
-    """The words a memory is excerpted around: those of the passage it was recalled
+def _snippet_terms(row, keywords, content=''):
+    """The words a memory is excerpted around: the name or phrase that brought it (whole
+    when the memory holds it so, else word by word), those of the passage it was recalled
     for, or else the message's own keywords."""
+    name = row.get('name')
+    if isinstance(name, str) and name.strip():
+        whole = name.strip().lower() in re.sub(r"\s+", " ", content or "").lower()
+        return [name.strip()] if whole else name.split()
     passage = row.get('passage_text')
     return core.extract_keywords(passage) if passage else (keywords or [])
+
+
+def _lookup(kind, deadline, literal=False):
+    """recall_core.word_rows for one name, bound to the retrieval
+    deadline: it waits NAME_SECONDS at most, less when the window has less left, and is
+    not started at all once the window has closed. These lookups are an extra. Whoever
+    calls this catches its failure and shows recall's own rows as they were, so the
+    failure is logged here, by kind, and as something other than a store that could
+    not answer."""
+    def words(name, context=''):
+        try:
+            return core.word_rows(name, context, timeout=core.NAME_SECONDS, deadline=deadline, literal=literal)
+        except core.RecallUnavailable:
+            log(f'{kind} lookup could not complete')
+            raise
+        except Exception as exc:
+            log(f'{kind} lookup error: {type(exc).__name__}')
+            raise
+    return words
 
 
 # Retrieval and ranking belong to the shared core; hooks select and display.
@@ -164,6 +194,8 @@ def query_memories_vector(prompt, keywords=None):
     fused_recall() reads the first 500 characters of a message and eight keywords,
     which is most of a short message and little of a long one. If the passage
     module is missing or finds nothing, the opening of the message is still asked.
+    fused_recall() also looks up each rare name in the message by itself; every such
+    lookup shares the one retrieval deadline below.
     None means the store could not answer.
     """
     if MAX_MEMORIES <= 0:
@@ -186,9 +218,16 @@ def query_memories_vector(prompt, keywords=None):
         if not rows:
             rows = core.fused_recall(prompt, core.previous_turn(input_data.get('transcript_path', '')),
                 keywords=keywords, limit=MAX_MEMORIES, fast_min_similarity=FAST_MIN_SCORE,
-                deadline=deadline)[:MAX_MEMORIES]
+                deadline=deadline, words=_lookup('Name', deadline) if NAME_LOOKUPS else None,
+                name_lookups=NAME_LOOKUPS, common_names=COMMON_NAMES, log=log)[:MAX_MEMORIES]
+            named = sorted({row['name'] for row in rows if row.get('name')})
+            if named:
+                log(f"Names: {sum(1 for row in rows if row.get('name'))} memories for {named}")
         contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
-        return [dict(row, content=core.focus_snippet(contents.get(row['id'],row['content']), _snippet_terms(row, keywords))) for row in rows]
+        return [dict(row, content=core.focus_snippet(
+                    contents.get(row['id'], row['content']),
+                    _snippet_terms(row, keywords, contents.get(row['id'], row['content']))))
+                for row in rows]
     except core.RecallUnavailable:
         log('Recall store unavailable')
         return None
@@ -282,8 +321,11 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
             log(f"Recalled IDs: {ids}")
 
         by_passage = any(mem.get('passage_text') for mem in memories)
+        by_name = any(mem.get('name') for mem in memories)
         lines.append("[SPONTANEOUS RECALL] Relevant memories"
-                     + (" (long message; on= is the part each was recalled for):" if by_passage else ":"))
+                     + (" (long message; on= is the part, the name or the phrase each was recalled for):"
+                        if by_passage else
+                        " (on= is the name or the phrase a memory was looked up for):" if by_name else ":"))
         for i, mem in enumerate(memories, 1):
             content = mem['content'].replace('\n', ' ')
             sim = f"{mem['score']:.4f}" if isinstance(mem.get('score'), (int,float)) else '?'
@@ -297,7 +339,9 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
             ref = (mem.get('ref') or '').strip()
             src = f" src={ref}" if ref else ""
             src += "".join(f" {key}={mem[key]}" for key in ("speaker", "production", "source_store", "force") if mem.get(key))
-            if mem.get('passage_text'):
+            if mem.get('name'):         # a name or a quoted phrase that brought the memory
+                src += f' on="{_passage_hint(mem["name"])}"'
+            elif mem.get('passage_text'):
                 src += f' on="{_passage_hint(mem["passage_text"])}"'
             lines.append(f"  {i}. [{mem['type']}, score={sim}, imp={imp}, id={mid}{src}] {content}")
 
