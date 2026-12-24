@@ -5,8 +5,28 @@ All notable changes to Sill are recorded here. Format loosely follows
 
 ## Unreleased
 
+### Added
+
+- **A name or a quoted phrase is looked up by itself.** Recall asks the
+  store with a message's words together, and full-text search wants every
+  one of them, so a name in the message was left to the vector alone. The
+  prompt hook now also looks up each rare name in a message of ordinary
+  length, and each short phrase you put in double quotation marks, and
+  shows what they find tagged `on="..."`. A name's best memory takes the
+  last place shown if ranking left it out. A phrase's memories are added
+  after recall's own, three at most. The lookups share recall's 15-second
+  window and are skipped when the store could not answer. New settings:
+  `SILL_RECALL_NAME_LOOKUPS`, `SILL_RECALL_QUOTED_LOOKUPS` and
+  `SILL_RECALL_COMMON_NAMES`. The gates were set on one person's store
+  with one embedding model and have not been rated on anyone else's. See
+  [Hooks](docs/hooks.md#spontaneous-recall).
+
 ### Fixed
 
+- **A prompt payload whose `cwd` is not text.** The prompt hook ended in
+  a traceback when `cwd` was a number, a list or an object and no
+  `CLAUDE_PROJECT_DIR` was set. It now falls back to its own working
+  directory. No harness is known to send such a payload.
 - **Recall for messages over 2,000 characters.** The prompt hook skipped
   recall for any prompt that long. The guard was against a big paste timing
   out the embedder, but a query is cut to 1,000 characters before it is

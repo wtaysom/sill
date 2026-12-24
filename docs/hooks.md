@@ -133,7 +133,8 @@ header (wall-clock, plus the gap since your last message), and a
 headless/detached-beat gate silences the whole hook for
 non-interactive `--print` invocations. A typed message over 2,000
 characters is recalled for passage by passage; see "Long messages"
-below.
+below. A rare name, or a phrase you put in quotation marks, is also
+looked up by itself; see "Names and quoted phrases".
 
 **When it fires:** `UserPromptSubmit`. Timeout: 45s.
 
@@ -163,6 +164,9 @@ below.
 | `SILL_RECALL_MAX_CONVERSATIONS` | `2` | Integer from 0 through 50. Zero skips the optional conversation search. |
 | `SILL_RECALL_MIN_QUERY_LENGTH` | `20` | Integer from 0 through 10,000. Zero removes the minimum length. The topical keyword check still applies. There is no maximum for a typed message; a prompt over 2,000 characters that nobody typed gets the time header alone. |
 | `SILL_RECALL_MIN_SIMILARITY` | `0.25` | Finite number from 0 through 1. Filters actual query cosine similarity in fast recall, independently of its blended score. Zero disables this filter. Hybrid recall uses its own reciprocal rank fusion scores. |
+| `SILL_RECALL_NAME_LOOKUPS` | `6` | Integer from 0 through 6. The most names in a message of up to 2,000 characters that are looked up by themselves. Zero turns the lookup off. |
+| `SILL_RECALL_QUOTED_LOOKUPS` | `4` | Integer from 0 through 4. The most quoted phrases in a typed message that are looked up by themselves. Zero turns the lookup off. What they find is shown after the memories `SILL_RECALL_MAX_MEMORIES` allows, up to three more. |
+| `SILL_RECALL_COMMON_NAMES` | empty | Capitalised words that are not worth a lookup in your store, such as your own name and the name you gave your instance. Separate them with commas or spaces. Case does not matter. |
 | `SILL_RECALL_QUIET` | off | Set to `1`, `true` or `yes` to hide the displayed result list. The time header, store recall failure notices and model context still appear. |
 
 Invalid numeric values use the defaults. A failed store recall points to
@@ -216,6 +220,65 @@ takes as many nearest memories as it is asked for as seeds (150 in the
 rating), and Sill's takes five whatever it is asked for. A passage's
 fast lane therefore brings back different candidates here. What carries
 over is how a message is split and how passages share the places shown.
+
+**Names and quoted phrases.** Recall asks the store with a message's
+words together, and the full-text half of `hybrid_recall` wants every
+one of them in a memory. Asked that way a name matches almost nothing
+by text and is left to the vector, which can pass over the one memory
+that holds it. So the hook also looks some things up by themselves
+(`recall_core.word_rows`: the memories whose text holds the words,
+ordered by cosine similarity to the text round them).
+
+- *A rare name*, in a message of up to 2,000 characters. A name is a
+  word capitalised in mid-sentence that the message never writes in
+  lower case. Two adjacent ones are one name, and the surname is tried
+  when the pair finds nothing. Model and vendor names are left out, and
+  so are the words in `SILL_RECALL_COMMON_NAMES`. Up to six lookups
+  are made (a pair and its surname are two), each beside the first 500
+  characters of the message. A name more than 20 memories hold is
+  treated as a common word and brings nothing. A name five or fewer hold needs cosine similarity
+  0.27 to the message, and the rest 0.35. Up to two memories per name
+  join the ranking, and if the ranking leaves the best of them out it
+  takes the last place shown. With `SILL_RECALL_MAX_MEMORIES=1` no
+  place is reserved.
+- *A phrase in double quotation marks*, in a typed message of any
+  length: two to six words in your own words, not in a paste or in the
+  quoted half of a reply line, with no sentence break, path, file name
+  or command inside. Such a phrase is often your name for something
+  already in the store. Up to four are looked up, letter for letter as
+  well as by full-text match, each beside the sentence it sits in. A
+  phrase more than five memories hold brings nothing. If one or two
+  hold it both are taken, otherwise the nearest, and none below cosine
+  similarity 0.27 or already shown. Up to three memories are added
+  after recall's own. Nothing recall chose is moved or dropped for
+  them, and they are the first to go if the output must be cut to fit.
+
+A memory found this way is tagged `on="..."` with the name or the
+phrase. When only the lookup found it, its `score` is cosine similarity
+to the text beside the name or phrase, not the blended score of the
+other rows.
+
+These lookups are extras. They run inside the same 15-second window as
+the rest of recall, each waiting four seconds at most and less when
+the window has less left. They are not made at all when the store
+could not answer the main question. One that fails or runs out of time
+loses its own rows, and the log says `Name lookup could not complete`
+or `Quoted-phrase lookup could not complete`; that is not a failed
+store recall and is not reported as one. On a healthy store a message
+with no such name and no such phrase costs nothing more, and any other
+costs one more round of up to four database calls. The letter-for-letter
+match reads every live memory's text. It took about 40 milliseconds on
+5,000 synthetic memories of 1,300 characters each, and has not been
+timed on a large store.
+
+The numbers above (20, 5, 0.27, 0.35) were set on one person's store
+with one embedding model, and the quoted-phrase rule on little
+evidence: one message that went wrong and a handful of turns tried
+afterwards. None of it has been rated on anyone else's store. The
+cosine floors do not follow `SILL_RECALL_MIN_SIMILARITY` or the
+embedding profile you chose, and a small store lets more names through
+the count of 20 than a large one. The long-message path still asks its
+names as one list.
 
 **The `[TIME]` header.** `msg #N this session · <gap> since your last
 message` counts the messages you typed in this session and nothing
