@@ -264,12 +264,22 @@ the window has less left. They are not made at all when the store
 could not answer the main question. One that fails or runs out of time
 loses its own rows, and the log says `Name lookup could not complete`
 or `Quoted-phrase lookup could not complete`; that is not a failed
-store recall and is not reported as one. On a healthy store a message
-with no such name and no such phrase costs nothing more, and any other
-costs one more round of up to four database calls. The letter-for-letter
-match reads every live memory's text. It took about 40 milliseconds on
-5,000 synthetic memories of 1,300 characters each, and has not been
-timed on a large store.
+store recall and is not reported as one.
+
+A message with no such name and no such phrase costs nothing more. Any
+other costs up to ten more database calls after the main question is
+answered, each a process of its own: up to six name lookups, four at a
+time, and then up to four phrase lookups together. On a store that is
+slow and still answers, they can add up to twelve seconds to a prompt:
+two waits of four seconds for the names and one for the phrases. The
+longest the hook can take has not changed, because the 15-second
+window holds these lookups together with the main question. What has
+changed is a prompt with a name or a phrase on a slow store, which
+used to wait for the main question alone. `SILL_RECALL_NAME_LOOKUPS`
+and `SILL_RECALL_QUOTED_LOOKUPS` turn either number down, or off. The
+letter-for-letter match reads every live memory's text. It took about
+40 milliseconds on 5,000 synthetic memories of 1,300 characters each,
+and has not been timed on a large store.
 
 The numbers above (20, 5, 0.27, 0.35) were set on one person's store
 with one embedding model, and the quoted-phrase rule on little

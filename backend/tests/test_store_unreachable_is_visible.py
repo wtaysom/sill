@@ -173,3 +173,33 @@ def test_a_healthy_store_shows_what_the_phrase_brought_after_recalls_own(recall_
     assert len(calls["words"]) == 1
     log = (tmp_path / "spontaneous-recall.log").read_text()
     assert "error" not in log.lower() and "could not complete" not in log
+
+
+MANY_NAMES = "I asked Tobias Wren, Ambrose Fenn, Lettice Pym and Marguerite Oakes about the harbour ledgers"
+MANY_PHRASES = ('whether "hedgerow arithmetic", "tide table sums", "harbour board minutes", "pattern book prices" '
+                'or "vestry door keys" was the name for it')
+
+
+def test_the_hooks_page_says_what_the_lookups_can_cost(recall_hook):
+    """docs/hooks.md put the cost of a name or a phrase at "one more round of up to four
+    database calls". Counted here through the real hook, on messages with more names and
+    more phrases than are ever asked: six lookups for names, four for phrases, ten for a
+    message with both. Names go recall_core.MAX_WORKERS at a time, and phrases after
+    recall's own rows are back, and each lookup may wait recall_core.NAME_SECONDS: three
+    waits, so twelve seconds on a store that is slow and still answers. The page is held
+    to both numbers."""
+    from scripts import recall_core as core
+
+    made = [len(recall_hook(prompt=prompt)[1].get("words", []))
+            for prompt in (MANY_NAMES, MANY_PHRASES, f"{MANY_NAMES}, and {MANY_PHRASES}")]
+    assert made == [6, 4, 10]
+    waits = -(-made[0] // core.MAX_WORKERS) + -(-made[1] // core.MAX_WORKERS)
+    assert waits * core.NAME_SECONDS == 12
+    page = Path(__file__).resolve().parents[2] / "docs" / "hooks.md"
+    page = " ".join(page.read_text(encoding="utf-8").split())
+    start, end = page.find("These lookups are extras."), page.find("The numbers above")
+    assert 0 <= start < end, "the paragraphs on what the lookups cost have moved"
+    cost = page[start:end]
+    assert "one more round" not in cost
+    assert "up to ten more database calls" in cost
+    assert "up to twelve seconds" in cost
