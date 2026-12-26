@@ -71,6 +71,34 @@ All notable changes to Sill are recorded here. Format loosely follows
   log.** A timeout or a non-zero exit logged the command or its output,
   which can hold the query. Failures are now logged by kind. The log is
   created readable by its owner only, and an existing one is narrowed.
+- **Settings in front of a hook command survive an upgrade.**
+  [Hooks](docs/hooks.md#spontaneous-recall) tells you to set recall
+  options by putting them in front of the hook command, as
+  `env SILL_RECALL_QUIET=1 ...`. `./upgrade.sh --hooks-for` then reported
+  that command as edited at every upgrade, and `--force-hooks` wrote the
+  plain command back without your settings. Such settings are no longer
+  counted as an edit, and a refresh carries them over. A command that
+  names another instance or interpreter, or has words after the script,
+  still waits for `--force-hooks`.
+- **`--scope home` follows `CODEX_HOME`.** The installer wrote Codex's
+  hooks to `~/.codex/hooks.json` whatever `CODEX_HOME` said, while the
+  server entry went to `$CODEX_HOME/config.toml`. With `CODEX_HOME` set,
+  the hooks were in a directory Codex does not read. They now go to
+  `$CODEX_HOME/hooks.json`. If you installed that way, move the file
+  there.
+- **The installer says when `sill` is not on your `PATH`.** Without pipx
+  the commands are linked into `~/.local/bin`, which a Mac's default
+  `PATH` leaves out, so the README's `sill notice --help` answered
+  `command not found`. The installer's last line now says so and gives
+  the line to add to your shell profile. The README says it too.
+- **The README no longer lists `sill db psql`.** That command was never
+  wired: it printed one line and exited with status 64. The README now
+  gives the `docker exec` command that opens a SQL shell on the store,
+  and `sill db psql` prints the same command.
+- **[Hooks](docs/hooks.md#write-recall) describes `write-recall`.** The
+  page said Sill ships fourteen hooks and did not name the fifteenth,
+  which the default wiring has installed in every project with hooks
+  since v0.3.0.
 
 ## v0.3.0 — 2026-11-15
 

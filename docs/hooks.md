@@ -1,8 +1,8 @@
 # Hooks
 
-Sill ships fourteen hooks under `plugin/hooks/`. They fall into five groups:
+Sill ships fifteen hooks under `plugin/hooks/`. They fall into five groups:
 
-- **Recall** — `spontaneous-recall`.
+- **Recall** — `spontaneous-recall`, `write-recall`.
 - **Discipline checks** — `track-reuse`, `track-verification`,
   `attribution-check`, `check-agreement`, `check-corrections`,
   `response-patterns`, `state-language-check`.
@@ -11,7 +11,7 @@ Sill ships fourteen hooks under `plugin/hooks/`. They fall into five groups:
 - **Materialization** — `precompact-snapshot`, `goodnight-checkpoint`.
 - **Session continuity** — `clear-handoff`.
 
-Eleven of the fourteen are non-blocking: they emit `systemMessage` /
+Twelve of the fifteen are non-blocking: they emit `systemMessage` /
 `additionalContext` advice but never abort a tool call. The three
 exceptions are the whole Guards group — `shell-idiom-guard`,
 `stored-slot-guard`, `tool-type-witness` — which return
@@ -86,13 +86,16 @@ instead of string-matching a Claude-only tool name:
 ```bash
 grep -l "_harness" plugin/hooks/*.py
 # -> attribution-check.py, response-patterns.py, shell-idiom-guard.py,
-#    state-language-check.py, stored-slot-guard.py, tool-type-witness.py,
-#    track-reuse.py
+#    spontaneous-recall.py, state-language-check.py, stored-slot-guard.py,
+#    tool-type-witness.py, track-reuse.py, write-recall.py
+#    (and the modules they share: _recall_passages.py, _recall_phrases.py,
+#    _recall_state.py, _session_clock.py)
 ```
 
 | Hook | Event | Default-wired | Harnesses |
 |---|---|:---:|---|
 | `spontaneous-recall` | UserPromptSubmit | yes | Claude Code + Codex. Recall reads `prompt`, a field neither harness's payload is known to diverge on (the *inject* slot in `docs/adapters.md`; that compatibility is inferred, not independently confirmed against a live Codex sample). The `[TIME]` header also reads `transcript_path` and `prompt_id` when the payload carries them, and both transcript schemas; without a transcript it falls back to the per-project row. |
+| `write-recall` | PostToolUse | yes | Claude Code + Codex. Harness-normalized — `_harness.written_files` reads Claude's `Write`/`Edit`/`MultiEdit` and Codex's `apply_patch` alike, file by file. It needs a session id in the payload; both harnesses send one. |
 | `track-reuse` | Stop | yes | Claude Code + Codex. Harness-normalized — `_harness.join_mcp_name` fixes the unseparated Codex transcript join (`mcp__sillrecall_batch` → `mcp__sill__recall_batch`). |
 | `attribution-check` | PreToolUse | yes | Claude Code + Codex. Harness-normalized (F2 shell/MCP branch); F1 (beat-citation check) is dormant on a fresh install regardless of harness. |
 | `state-language-check` | PreToolUse | yes | Claude Code + Codex. Harness-normalized; also fixes a real bug where the `apply_patch` branch read `tool_input["command"]` (shell's key) instead of `"input"` (the patch body's actual key) — it never extracted anything on Codex even though `apply_patch` was already in its matcher. |
@@ -113,7 +116,8 @@ Confirm default-template membership yourself:
 grep -oE "hooks/[a-zA-Z-]+\.py" plugin/codex.hooks.json.template | sort -u
 # -> attribution-check.py, clear-handoff.py, response-patterns.py,
 #    shell-idiom-guard.py, spontaneous-recall.py, state-language-check.py,
-#    stored-slot-guard.py, tool-type-witness.py, track-reuse.py  (9 of 14)
+#    stored-slot-guard.py, tool-type-witness.py, track-reuse.py,
+#    write-recall.py  (10 of 15)
 ```
 
 See `docs/adapters.md` for the four-slot contract these harness claims are
@@ -187,6 +191,14 @@ how the GUI starts. For example, prefix the existing command with
 in the Claude Code settings or Codex `hooks.json` where it is registered.
 Codex may ask you to approve the edited command again. Compose reads
 `backend/.env` for the backend. The hook does not load that file.
+
+An upgrade keeps settings written this way. `./upgrade.sh --hooks-for`
+does not count them as an edit of the command, and `--force-hooks`
+carries them over to the command it writes. Before this was fixed, every
+upgrade reported such a command as changed and `--force-hooks` wrote it
+back without the settings. The settings must follow `env` directly: an
+option to `env` in front of them, such as `-i`, is not read, and what
+follows it is not kept.
 
 **Long messages.** A typed prompt over 2,000 characters is recalled
 for passage by passage (`plugin/hooks/_recall_passages.py`). Earlier
@@ -453,6 +465,67 @@ printf '%s' '{"prompt": "What did we decide about the migration lane last week?"
   | SILL_DETACHED_BEAT=1 python3 plugin/hooks/spontaneous-recall.py
 echo "exit: $?"
 # -> exit: 0, no stdout — the gate fires before any DB call.
+```
+
+---
+
+## write-recall
+
+**What it does:** After the assistant writes or edits a file, recalls
+memories that bear on the text it just wrote and injects up to three of
+them as `additionalContext`. A memory about the thing being written
+arrives while it is being written, not at the next prompt.
+
+One callback recalls for one file: the first path in the tool call that
+has not been recalled for in this session and that had at least 80
+characters added. Recall is asked with the first 1,500 of those
+characters. Only memories not already shown in this session, by this hook
+or by `spontaneous-recall`, are shown. A path is recalled for once in a
+session; if the store could not answer, the path can be tried again.
+
+The hook skips a path with a component named `logs`, `data`, `.git`,
+`node_modules`, `.venv` or `memory-backups`, and a file ending `.log`,
+`.jsonl`, `.csv`, `.sqlite` or `.db`.
+
+The context reads `[WRITE RECALL] Context for <path>:` followed by one
+line for each memory with its type, score, full id and source details.
+When the store cannot answer it reads `[sill] Write recall unavailable;
+this path can be retried.`
+
+**When it fires:** `PostToolUse` matching
+`Write|Edit|MultiEdit|apply_patch` (`apply_patch` is Codex's write tool;
+a multi-file patch is read file by file through `_harness.py`). Timeout:
+30s. The hook's own deadline is 25 seconds.
+
+It is silent for a detached or headless call (the same gate as
+`spontaneous-recall`), for a payload with no session id, and when
+`SILL_WRITE_RECALL=0`.
+
+**Env vars:**
+
+- `SILL_WRITE_RECALL` (default on) — set to `0` to turn the hook off.
+- `SILL_RECALL_MIN_SIMILARITY` (default `0.25`) — the same floor
+  `spontaneous-recall` uses.
+- `SILL_LOG_DIR` (default `/tmp`) — where the session's record of shown
+  memories and recalled paths lives (`recall-state-<session>.json`,
+  `recall-sidecar-<session>.jsonl`), shared with `spontaneous-recall`
+  and read by `track-reuse`.
+- `SILL_DETACHED_BEAT`, `SILL_INTERACTIVE`, `SILL_HEADLESS_TOOL` — the
+  headless gate.
+
+`docs/extending.md` ("Prompt and write recall") has the time budget, the
+session state files and their limits.
+
+**How to disable:** set `SILL_WRITE_RECALL=0`, or remove the
+`PostToolUse` entry whose command is `write-recall.py`.
+
+**Canned test** (no DB needed):
+
+```bash
+printf '%s' '{"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Write", "tool_input": {"file_path": "/tmp/note.md", "content": "A short note."}}' \
+  | python3 plugin/hooks/write-recall.py
+echo "exit: $?"
+# -> exit: 0, no stdout: fewer than 80 characters were written, so nothing is asked.
 ```
 
 ---
@@ -1124,7 +1197,8 @@ When you ran `./install.sh --scope project --hooks-for /path/to/project`
 
 `--scope home` (`./install.sh --scope home`) is the other option:
 hooks go into `~/.claude/settings.json` and `~/.codex/hooks.json`
-instead of a per-project file, plus an ambient instructions file at
+(`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set, the directory Codex
+reads) instead of a per-project file, plus an ambient instructions file at
 `~/.claude/CLAUDE.md`, so every session in every directory carries the
 Sill background instead of just wired projects. See `README.md`'s
 "Install scope" section for the tradeoff.

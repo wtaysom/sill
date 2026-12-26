@@ -111,11 +111,26 @@ You can also work from a terminal:
 ```bash
 sill notice --help    # store one memory deliberately
 sill show <memory-id> # read a memory by its ID
-sill db psql          # open a SQL shell on the store
 ```
 
 `sill notice` requires `--speaker`, because a memory with no speaker cannot
 later be told apart from anyone else's.
+
+If the shell answers `command not found`, the folder the commands were
+installed in is not on your `PATH`. Without pipx that folder is
+`~/.local/bin`, which a Mac's default `PATH` leaves out. The installer says
+so on its last line when that is the case. Add it in your shell profile and
+open a new terminal:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+For a SQL shell on the store, with the default names:
+
+```bash
+docker exec -it sill_db psql -U sill -d sill
+```
 
 ## Where your memories live
 
@@ -232,7 +247,9 @@ untouched, and each new project needs its own run.
 
 With `--scope home`, hooks go into `~/.claude/settings.json` and
 `~/.codex/hooks.json`, and a short instructions block is added to
-`~/.claude/CLAUDE.md` without touching what is already there. Every prompt
+`~/.claude/CLAUDE.md` without touching what is already there. If you have
+set `CODEX_HOME`, the Codex hooks go into `$CODEX_HOME/hooks.json`, beside
+the `config.toml` that Codex reads. Every prompt
 in every project then pays for a recall, and work in any project can reach
 the one store.
 
@@ -246,7 +263,9 @@ upgrade:
 
 `--hooks-only` skips the rest of the upgrade. If you have edited a Sill
 hook command, the upgrade shows the difference and waits for
-`--force-hooks`. Your own hooks are left alone. In Codex CLI, open `/hooks`
+`--force-hooks`. Settings you put in front of a command, as
+`env SILL_RECALL_QUIET=1 ...`, are not an edit and are kept either way.
+Your own hooks are left alone. In Codex CLI, open `/hooks`
 afterwards to review and approve the updated commands.
 [Harness adapters](docs/adapters.md) explains hook trust.
 

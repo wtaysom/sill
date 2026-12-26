@@ -5,8 +5,8 @@ Subcommands wired so far:
 
   sill seed import <path>   Import a JSONL methodology seed into the db
                             (Task 15)
-  sill db psql              Drop into a psql shell against the db container
-                            (wired in a later task)
+  sill db psql              Not wired yet: says which docker command opens
+                            a psql shell on the store
   sill connect <client>     Register this instance with a local MCP client.
   sill verify               Run the standard smoke-check suite
                             (wired in a later task)
@@ -57,7 +57,8 @@ def _cmd_seed_import(args: argparse.Namespace, _extra: list[str]) -> int:
 
 def _cmd_db_psql(_args: argparse.Namespace, _extra: list[str]) -> int:
     raise NotImplementedError(
-        "db psql — wired in a later task (drops into psql against $SILL_DB_CONTAINER)"
+        "db psql is not wired yet. For a SQL shell on the store, with the default names: "
+        "docker exec -it sill_db psql -U sill -d sill"
     )
 
 
@@ -162,7 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     # db
     db = sub.add_parser("db", help="Database utilities")
     db_sub = db.add_subparsers(dest="subcommand", required=True, metavar="<subcommand>")
-    db_psql = db_sub.add_parser("psql", help="Open a psql shell against the db container")
+    db_psql = db_sub.add_parser("psql", help="Not wired yet: prints the docker command that opens a psql shell")
     db_psql.set_defaults(func=_cmd_db_psql)
 
     connect = sub.add_parser("connect", help="Register this instance with a local MCP client")

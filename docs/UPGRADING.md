@@ -28,7 +28,7 @@ git pull
 | `--archive-duplicates` | After the backup, archives the newer copy of each memory that repeats the same content from the same speaker. |
 | `--hooks-for PATH` | Also refreshes that project's hook commands. |
 | `--hooks-only` | With `--hooks-for`, refreshes hooks and skips the rest. |
-| `--force-hooks` | Replaces a Sill hook command that has been edited. |
+| `--force-hooks` | Replaces a Sill hook command that has been edited. Settings in front of the command (`env NAME=value ...`) are kept. |
 | `--no-verify` | Skips the extra smoke checks at the end. The upgrade still rebuilds, restarts and checks versions. |
 | `--schema-only` | Applies migrations to a database and nothing else. For test fixtures. |
 

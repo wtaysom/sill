@@ -189,6 +189,17 @@ sill_install_backend() {
   done
 }
 
+# Without pipx the commands are linked into ~/.local/bin, which a Mac's default
+# PATH does not include. Nothing the scripts do depends on it: they and every
+# client entry name the commands by full path. A person at a terminal does not.
+sill_path_note() {
+  local localbin="$HOME/.local/bin"
+  [[ -e "$localbin/sill" || -L "$localbin/sill" ]] || return 0
+  case ":$PATH:" in *":$localbin:"*) return 0 ;; esac
+  printf '    Note: %s is not on your PATH, so a terminal will not find the sill command. Add this line to your shell profile, or run %s/sill by its full path:  export PATH="$HOME/.local/bin:$PATH"\n' \
+    "$localbin" "$localbin"
+}
+
 sill_select_embeddings() {
   local engine os arch settings line model platform image
   if (( ${DRY_RUN:-0} )); then
