@@ -166,13 +166,14 @@ def _passage_rows(prompt, deadline):
         return []
 
 
-def _question_window(hits, spans, length, width=140):
-    """Earliest free window containing the most distinct question words.
+def _question_window(hits, spans, length, near, width=140):
+    """Prefer unseen near words, unseen far words, then all near and all far.
 
     A window first gains a word when its right edge reaches that word's
-    end. Only those positions and the beginning of each gap need testing.
+    end. Test those positions in order so the earliest wins a tie.
     """
-    best, most = None, 0
+    shown = {word for a, b, word in hits if any(start <= a and b <= end for start, end in spans)}
+    best, most = None, (0, 0, 0, 0)
     for (_, left), (right, _) in zip(spans, spans[1:] + [(length, length)]):
         first = 0
         for i, (a, b, _) in enumerate(hits):
@@ -184,7 +185,9 @@ def _question_window(hits, spans, length, width=140):
             start = max(left, b - width)
             while first <= i and hits[first][0] < start:
                 first += 1
-            score = len({word for _, _, word in hits[first:i + 1]})
+            inside = {word for _, _, word in hits[first:i + 1]}
+            close, far = inside & near, inside - near
+            score = (len(close - shown), len(far - shown), len(close), len(far))
             if score > most:
                 # Keep every counted word inside, with a third of the spare room before
                 # the first and the rest after the last: an answer often follows its words.
@@ -233,29 +236,32 @@ def _title_windows(flat, titles, name):
     return [(0, head)] + [(max(0, a - margin // 3), b + margin - margin // 3) for a, b in matches]
 
 
-def _phrase_snippet(content, phrases, sentence="", name=None):
+def _phrase_snippet(content, phrases, sentence="", name=None, neighbours=""):
     """Show the opening, intact titles and the densest parts of the answer."""
     flat = " ".join((content or "").split())
     if len(flat) <= 400:
         return flat
 
-    question = _hint_words(sentence)
+    near = _hint_words(sentence)
+    far = _hint_words(neighbours) - near
     titles, scattered = [], set()
     for phrase in phrases:
         words = _hint_words(phrase)
-        question -= words
+        near -= words
+        far -= words
         title = " ".join(phrase.split())
         match = re.search(rf"(?<!\w){re.escape(title)}(?!\w)", flat, re.I)
         if match:
             titles.append(match.span())
         else:
             scattered.update(words)
-    question.update(scattered)
+    near.update(scattered)
 
     spans = _title_windows(flat, titles, name)
     if len(spans) < 3:
         # Use offsets in the original text. A window edge can cut a word
         # in two, and a fragment must never score as a whole word.
+        question = near | far
         forms = {word.casefold(): root for word in extract_keywords(flat, max_keywords=len(flat))
                  if (root := _hint_word(word)) in question}
         hits = [(m.start(), m.end(), word) for m in re.finditer(r"\b\w+(?:-+\w+)*\b", flat)
@@ -265,13 +271,13 @@ def _phrase_snippet(content, phrases, sentence="", name=None):
                 if len(spans) < 3 and all(b <= start or a >= end for start, end in spans):
                     spans.append((a, b))
         while hits and len(spans) < 3:
-            # The next window is for question words the excerpt does not show yet.
-            # Once it shows them all, a free stretch that repeats some will do.
-            shown = {word for a, b, word in hits if any(start <= a and b <= end for start, end in spans)}
-            fresh = [hit for hit in hits if hit[2] not in shown]
-            window = _question_window(fresh, sorted(spans), len(flat)) if fresh else None
-            if not window:
-                window = _question_window(hits, sorted(spans), len(flat))
+            # A stretch that holds a word of the phrase's own sentence comes before any that
+            # holds only words of the sentences beside it, and is placed by its own words.
+            # Measured: with the two ranks scored together, words from a neighbouring sentence
+            # took stretches from the sentence that asked, and the answer showed less often.
+            close = [hit for hit in hits if hit[2] in near]
+            window = (_question_window(close, sorted(spans), len(flat), near) if close else None) \
+                or _question_window([hit for hit in hits if hit[2] not in near], sorted(spans), len(flat), near)
             if not window:
                 break
             spans.append(window)
@@ -288,9 +294,11 @@ def _phrase_snippet(content, phrases, sentence="", name=None):
     return " … ".join(flat[a:b] for a, b in merged)
 
 
-def _memory_snippet(content, keywords, name, phrases, passage, phrase_context=None):
+def _memory_snippet(content, keywords, name, phrases, passage, phrase_context=None, neighbours=""):
     if phrases:
-        return _phrase_snippet(content, phrases, phrase_context or "", name)
+        if passage:
+            neighbours += " " + passage
+        return _phrase_snippet(content, phrases, phrase_context or "", name, neighbours)
     if isinstance(name, str) and name.strip():
         whole = name.strip().lower() in re.sub(r"\s+", " ", content or "").lower()
         terms = [name.strip()] if whole else name.split()
@@ -317,7 +325,7 @@ def _lookup(kind, deadline, literal=False):
     return words
 
 
-def _with_quoted_phrases(rows, prompt, deadline, labels):
+def _with_quoted_phrases(rows, prompt, deadline, labels, neighbours):
     """The rows, and after them what a phrase the person put in quotation marks points to.
 
     Only for a prompt a person typed, and only inside the retrieval window. Whatever
@@ -344,7 +352,8 @@ def _with_quoted_phrases(rows, prompt, deadline, labels):
             return rows
         extra = recall_phrases.quoted_rows(
             body, _lookup('Quoted-phrase', deadline, literal=True),
-            shown=[row.get('id') for row in rows], lookups=QUOTED_LOOKUPS, labels=labels)
+            shown=[row.get('id') for row in rows], lookups=QUOTED_LOOKUPS,
+            labels=labels, neighbours=neighbours)
         if labels:
             log(f"Quoted phrases matched: {len({phrase for matches in labels.values() for phrase in matches})}")
         return rows + extra
@@ -401,8 +410,8 @@ def query_memories_vector(prompt, keywords=None):
         named = {row['id']: row['name'] for row in rows if row.get('name')}
         if named:
             log(f"Names matched: {len(set(named.values()))}")
-        phrase_labels = {}
-        rows = _with_quoted_phrases(rows, prompt, deadline, phrase_labels)
+        phrase_labels, neighbours = {}, {}
+        rows = _with_quoted_phrases(rows, prompt, deadline, phrase_labels, neighbours)
     except core.RecallUnavailable:
         log('Recall store unavailable')
         return None
@@ -420,8 +429,9 @@ def query_memories_vector(prompt, keywords=None):
         labels = phrase_labels.get(row['id'], {})
         phrases = list(labels)
         context = " ".join(dict.fromkeys(labels.values()))
+        adjacent = " ".join(dict.fromkeys(neighbours[phrase] for phrase in phrases))
         name = named.get(row['id']) if row.get('name') else None
-        snippet = _memory_snippet(content, keywords, name, phrases, row.get('passage_text'), context)
+        snippet = _memory_snippet(content, keywords, name, phrases, row.get('passage_text'), context, adjacent)
         result = dict(row, content=snippet)
         if previous:
             result['used_previous'] = True

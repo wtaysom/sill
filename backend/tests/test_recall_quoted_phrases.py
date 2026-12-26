@@ -11,6 +11,7 @@ The gate was set on one person's store with one embedding model. Invented text
 here. No database and no subprocess: see the prompt_hook fixture in conftest.py.
 """
 import json
+from pathlib import Path
 import sys
 import time
 import types
@@ -399,22 +400,56 @@ def test_restoring_an_ordinary_preview_keeps_its_phrase_label(prompt_hook, monke
 
 
 FILLER = "The vestry reviewed the pattern books. " * 20
+COAL = ('Note titled "Winter coal reckoning": the vestry stove burned 31 sacks between Advent and Candlemas last '
+        'year, which was more than the sexton expected. The chimney was swept in October and the sweep found a '
+        'jackdaw nest above the register plate. Canon Finch asked that the grate be blackleaded before Advent '
+        'Sunday and that the scuttle be kept in the porch, not the vestry, because of the dust on the surplices. '
+        'The choir now rehearses on Thursdays as well, so the stove is lit one more evening a week than it was. '
+        'We settled on ordering 38 bags this year from Brackwell Fuels, in two loads, the first before All Saints.')
 
 
 @pytest.mark.parametrize("own", [(), (HELD,)])
 def test_a_title_in_the_opening_leaves_room_for_the_number_of_bags(prompt_hook, monkeypatch, own):
     hook, _ = wired(prompt_hook, monkeypatch, own=own)
-    note = ('Note titled "Winter coal reckoning": the vestry stove burned 31 sacks between Advent and Candlemas last '
-            'year, which was more than the sexton expected. The chimney was swept in October and the sweep found a '
-            'jackdaw nest above the register plate. Canon Finch asked that the grate be blackleaded before Advent '
-            'Sunday and that the scuttle be kept in the porch, not the vestry, because of the dust on the surplices. '
-            'The choir now rehearses on Thursdays as well, so the stove is lit one more evening a week than it was. '
-            'We settled on ordering 38 bags this year from Brackwell Fuels, in two loads, the first before All Saints.')
+    note = COAL
     message = 'What did we settle in "winter coal reckoning" about how many bags to order this year?'
     monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
     row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
     assert len(note) == 619
     assert row["content"].startswith(note[:120]) and "38 bags" in row["content"]
+
+
+@pytest.mark.parametrize("already_shown", [False, True], ids=["added", "shown"])
+@pytest.mark.parametrize("long_message", [False, True], ids=["short", "long"])
+@pytest.mark.parametrize("sentence, before, after, answers", [
+    ('I have "winter coal reckoning" in mind.', '', 'How many bags did we settle on ordering this year?', ["38 bags"]),
+    ('It is in "winter coal reckoning".', 'How many bags did we settle on ordering this year?', '', ["38 bags"]),
+    ('Look at "swift nesting survey" again.', '',
+     'What did the slaters find in the cavities, and what goes under the eaves?', ["six cavities", "six swift boxes"]),
+    ('In "swift nesting survey" what did the slaters find in the cavities, and what goes under the eaves?',
+     '', '', ["six cavities", "six swift boxes"]),
+], ids=["coal-next", "coal-before", "swift-next", "swift-same"])
+def test_the_question_beside_a_title_on_all_four_routes(
+        prompt_hook, monkeypatch, sentence, before, after, answers, long_message, already_shown):
+    title = sentence.split('"')[1]
+    note = COAL
+    if title == "swift nesting survey":
+        memories = Path(__file__).resolve().parents[2] / ".github/scripts/v03_rehearsal_memories.jsonl"
+        note = next(m["content"] for m in map(json.loads, memories.read_text().splitlines()) if m["k"] == "s01")
+    ordinary = HELD if already_shown else ROW
+    hook, asked = wired(prompt_hook, monkeypatch, own=(ordinary,))
+    monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
+    message = " ".join(filter(None, (before, sentence, after)))
+    if long_message:
+        message += " " + FILLER * 3
+        hook._passage_rows = lambda *_: [dict(ordinary, passage_text=message[:300])]
+    rows = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert [(a["name"], a["context"]) for a in asked] == [(title, sentence)]
+    assert [r["id"] for r in rows] == ([HELD["id"]] if already_shown else [ROW["id"], HELD["id"]])
+    assert rows[-1]["phrases"] == [title]
+    excerpt = rows[-1]["content"]
+    assert title in excerpt.lower() and len(excerpt) <= 406
+    assert all(answer in excerpt for answer in answers)
 
 
 @pytest.mark.parametrize("already_shown", [True, False])
@@ -491,7 +526,7 @@ def test_without_question_words_use_the_ordinary_windows_for_that_sentence(promp
     note = FILLER.join(["Winter coal reckoning. ", "Last winter. ", "Loose coal. ", "End."])
     monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
     sentence = 'What did we settle in "winter coal reckoning" this year?'
-    message = "The vestry reviewed the pattern books. " + sentence
+    message = "The vestry reviewed the pattern books. Check the ledger. " + sentence
     row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
     assert row["content"] == core.focus_snippet(note, core.extract_keywords(sentence))
     assert "Last winter" in row["content"] and "Loose coal" in row["content"]
@@ -515,6 +550,41 @@ def test_the_second_window_goes_to_question_words_not_yet_shown(prompt_hook):
     snippet = prompt_hook.head()._phrase_snippet(note, ["hedgerow arithmetic"], question)
     assert "stakes and the binders" in snippet and "billhook is kept in the porch" in snippet
     assert "counted again" not in snippet and len(snippet) <= 406
+
+
+def test_the_first_window_breaks_a_tie_with_words_already_in_the_opening(prompt_hook):
+    filler = "The sexton oiled the hinges of the north door and swept the porch. "
+    note = ("Stove fuel for the vestry, as the churchwardens settled it after the Michaelmas meeting. " + filler * 2
+            + "The bags are kept dry in the bunker by the lane door. " + filler * 3
+            + 'This is filed with the note titled "Winter coal reckoning" in the blue folder. ' + filler * 3
+            + "After some talk the churchwardens settled on 38 bags from Brackwell Fuels, in two loads.")
+    question = 'In "winter coal reckoning" how many bags did the churchwardens settle on?'
+    excerpt = prompt_hook.head()._phrase_snippet(note, ["winter coal reckoning"], question)
+    assert "Winter coal reckoning" in excerpt and "settled on 38 bags" in excerpt
+    assert "kept dry" not in excerpt
+
+
+@pytest.mark.parametrize("earlier, later, wins", [
+    ("Dye and wool.", "Linen.", "later"),                    # a new near word before any far words
+    ("Linen and bolts.", "Linen and dye.", "earlier"),       # more near words before a new far word
+    ("Linen and flax.", "Linen and bolts.", "later"),        # more near words in all
+    ("Linen and dye.", "Linen, dye and flax.", "earlier"),   # far words break no tie between near stretches
+    ("Linen.", "Stakes and bolts.", "later"),                # linen counts only as near
+    ("Linen in the field.", "Linen and bolts.", "later"),    # the intact title never counts
+    ("Dye and wool.", "Wool.", "earlier"),                   # no near word left to place: far words decide
+])
+def test_near_words_claim_the_last_window_before_far_words(prompt_hook, monkeypatch, earlier, later, wins):
+    # The sentence that holds the phrase asks about linen, stakes and bolts. The sentence before it
+    # mentions dye, wool and flax. A stretch with a word of the first comes before any stretch that
+    # has only words of the second: scored together, the neighbour's words took stretches from the
+    # sentence that asked, and in the measure the answer showed less often.
+    hook, _ = wired(prompt_hook, monkeypatch, own=())
+    note = FILLER.join(["Bolts and flax. ", earlier + " ", later + " ", "Field tally."])
+    monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
+    message = 'Dye, wool, flax and linen in the field? Which linen, stakes and bolts in "field tally"?'
+    row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    shown, hidden = (later, earlier) if wins == "later" else (earlier, later)
+    assert shown in row["content"] and hidden not in row["content"]
 
 
 def test_a_question_window_shows_what_follows_its_words(prompt_hook):
@@ -815,14 +885,27 @@ def test_a_long_messages_extra_phrase_row_uses_the_question_around_the_phrase(pr
     assert rows[-1]["id"] == HELD["id"] and "17 bolts" in rows[-1]["content"]
 
 
-def test_a_question_in_another_sentence_does_not_steer_a_phrase_excerpt(prompt_hook, monkeypatch):
+def test_more_distant_sentences_do_not_steer_a_phrase_excerpt(prompt_hook, monkeypatch):
     hook, _ = wired(prompt_hook, monkeypatch, own=())
     note = "Hedgerow arithmetic. We bought 17 bolts of linen. " + FILLER + "The bolts were damaged."
     monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
-    message = 'The note was "hedgerow arithmetic". How many bolts did we buy?'
+    message = 'The note was "hedgerow arithmetic". Check the minutes. How many bolts did we buy?'
     row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
     assert row["content"] == core.focus_snippet(note, [])
     assert "The bolts were damaged" not in row["content"]
+
+
+def test_only_the_row_found_for_a_passage_uses_its_words_as_far_words(prompt_hook, monkeypatch):
+    other = dict(HELD, id=UUID.format(8), matches=2)
+    hook, _ = wired(prompt_hook, monkeypatch, found=(dict(HELD, matches=2), other))
+    passage = "The miller checked the wheat, barley, oats, rye, flour, scales and ledger. How many bolts?"
+    hook._passage_rows = lambda *_: [dict(HELD, passage_text=passage)]
+    note = FILLER.join(["Field tally. ", "We bought 17 bolts."])
+    monkeypatch.setattr(core, "full_contents", lambda ids, **kw: dict.fromkeys(ids, note))
+    message = passage + " " + "The bells rang out. " * 110 + 'Check "field tally".'
+    shown, added = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert "17 bolts" in shown["content"]
+    assert added["content"] == core.focus_snippet(note, [])
 
 
 def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(prompt_hook, monkeypatch):

@@ -374,27 +374,34 @@ exchange if the heading mentions it. A phrase can appear alongside
 another label, including a passage from a long message. Each label
 shows up to 60 characters.
 
-For a memory longer than 400 characters with a phrase label, the hook
-uses the sentence where you quoted the phrase. This works the same way
-for short and long messages, even if recall already found the memory.
-
-The assistant sees the opening 120 characters and up to two stretches
+For a memory longer than 400 characters with a phrase label, the
+assistant sees the opening 120 characters and up to two stretches
 of 140 characters each. A phrase in the opening leaves both stretches
 free. If it first appears later, one stretch starts a little before
-it to show what follows. A name on the same row keeps its own stretch.
+it to show what follows. A name on the same row keeps its excerpt,
+which can take both stretches when the title is in the opening.
 Several titles can leave less room for the opening and surrounding
 text. The whole excerpt fits in 406 characters.
 
-For the remaining space, the hook counts distinct keywords from that
-sentence. It treats forms such as “settle” and “settled” alike. It
-counts the words of the phrase itself only if they never appear
-together in the memory. It picks the stretch with the most different
-keywords, taking the earliest in a tie, and leaves most of the
-stretch's spare room after those keywords, where an answer usually
-is. If there's room for a second stretch, it counts only keywords the
-excerpt does not show yet. Once it shows them all, it counts them all
-again. If no keywords match, it uses the ordinary excerpt for that
-sentence. The assistant sees the pieces in reading order.
+Only the sentence where you quoted the phrase guides the phrase lookup.
+For the excerpt, its keywords count as near. The hook leaves out the
+phrase's own words unless they never appear together in the memory.
+Your question may come just before or after that sentence. The hook
+counts other keywords from those two neighbouring sentences in your
+own words as far. If a part of a long message also found the memory,
+its other keywords count as far too.
+
+Each time there's room for another stretch, the hook looks first at
+stretches that hold a near word. It picks the one with the most near
+words the excerpt hasn't shown yet, then the most near words in all,
+then the earliest. The opening and every stretch already chosen count
+as shown. Far words get a stretch only when no stretch that is left
+holds a near word, and they are counted the same way. Each word counts
+once per stretch, with “settle” and “settled” counting as the same word.
+Most of the spare room goes after the matching words, where the answer
+often follows. If neither kind of word matches, the hook uses the
+ordinary excerpt for the sentence with the phrase. The assistant sees
+the pieces in reading order.
 
 The assistant can read the full memory by passing the eight characters
 after `id=` to the MCP tool `recall_by_id`, or several such IDs to

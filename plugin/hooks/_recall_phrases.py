@@ -109,9 +109,11 @@ def _own_runs(text) -> list[str]:
     return runs
 
 
-def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, str]]:
+def extract_quoted_phrases(text, limit: int = QUOTED_CALLS, *,
+                           neighbours: dict[str, str] | None = None) -> list[tuple[str, str]]:
     """(phrase, the sentence it sits in) for the phrases in the person's own words,
-    in message order, at most `limit`."""
+    in message order, at most `limit`. Keep the adjacent sentences of the same
+    run in `neighbours` for the excerpt only."""
     if not isinstance(text, str) or not text.strip() or limit <= 0:
         return []
     out: list[tuple[str, str]] = []
@@ -131,8 +133,14 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
             ends = [m.end() for m in _SENTENCE_END_RE.finditer(own, 0, opened)]
             start = ends[-1] if ends else 0
             # The last full stop may be just inside the closing quotation mark.
-            after = _SENTENCE_END_RE.search(own, closed - 2)
-            stop = after.end() if after else len(own)
+            end = _SENTENCE_END_RE.search(own, closed - 2)
+            stop = end.end() if end else len(own)
+            if neighbours is not None:
+                previous = ends[-2] if len(ends) > 1 else 0
+                following = _SENTENCE_END_RE.search(own, stop)
+                before = own[previous:start].strip()
+                after = own[stop:following.end() if following else len(own)].strip()
+                neighbours[phrase] = f"{before} {after}".strip()
             out.append((phrase, own[max(start, opened - 400):min(stop, closed + 400)].strip()))
             if len(out) >= limit:
                 return out
@@ -140,9 +148,11 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
 
 
 def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = QUOTED_CALLS,
-                *, labels: dict[str, dict[str, str]] | None = None) -> list[dict]:
+                *, labels: dict[str, dict[str, str]] | None = None,
+                neighbours: dict[str, str] | None = None) -> list[dict]:
     """Return additions only. For each memory id, `labels` maps each qualifying
     phrase to its sentence, even on rows already shown or after the last addition.
+    `neighbours` maps each phrase to the sentences either side of it for display.
 
     Each phrase is looked up alone with `words(phrase, context=sentence)`: in
     production recall_core.word_rows with `literal`, bound to the hook's
@@ -153,7 +163,7 @@ def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = 
     """
     if not callable(words):
         return []
-    looks = extract_quoted_phrases(text, min(lookups, QUOTED_CALLS))
+    looks = extract_quoted_phrases(text, min(lookups, QUOTED_CALLS), neighbours=neighbours)
     if not looks:
         return []
 
