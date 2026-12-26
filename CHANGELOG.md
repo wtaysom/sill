@@ -33,9 +33,14 @@ All notable changes to Sill are recorded here. Format loosely follows
   `CLAUDE_PROJECT_DIR` is unset and the prompt supplies a non-string
   `cwd`, the hook now uses its own working directory instead of
   crashing. No harness is known to send such a payload.
+- **JSON nesting has the same limit on every Python version.** Beat
+  receipts, prompt payloads and recall rows allow up to 128 levels of
+  objects and arrays, counting the outermost as one. Beyond that depth,
+  audits leave receipt evidence unchecked, the prompt hook exits quietly
+  and recall rejects the affected query result.
 - **Malformed input no longer interrupts a prompt.** The hook exits
-  quietly if a payload exceeds the JSON decoder's nesting or integer
-  limits. It skips transcript text blocks whose text isn't a string.
+  quietly if a payload exceeds the JSON decoder's integer limit. It
+  skips transcript text blocks whose text isn't a string.
 - **Recall survives a failed fetch of full memory text.** The hook
   restores the ordinary previews or, if there were none, keeps the
   name and phrase previews. A Unicode line separator inside a memory

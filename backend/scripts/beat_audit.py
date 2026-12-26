@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal, TypeGuard
 
+from . import bounded_json
+
 
 CHECK_NAMES = ("receipt", "clock", "links", "quotes")
 MARKDOWN_SUFFIXES = {".md", ".markdown"}
@@ -156,7 +158,7 @@ class AuditBaseline:
 
 def _read_receipt(path: Path) -> Mapping[str, object] | None:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = bounded_json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
     return payload if isinstance(payload, dict) else None

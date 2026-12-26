@@ -21,6 +21,7 @@ from pathlib import Path
 from uuid import UUID
 
 from instance_config import InstanceConfigError, instance_dsn, load_instance_env
+from . import bounded_json
 
 QUERY_TIMEOUT = 15
 FUSION_K = 60
@@ -343,7 +344,7 @@ def _run_sql(sql: str, *, timeout: float = QUERY_TIMEOUT, deadline: float | None
 def _json_rows(output: str) -> list[dict]:
     try:
         # JSON strings can contain Unicode line separators such as U+2028.
-        rows = [json.loads(line) for line in output.split("\n") if line.strip()]
+        rows = [bounded_json.loads(line) for line in output.split("\n") if line.strip()]
         if any(not isinstance(row,dict) for row in rows):
             raise ValueError
         return rows

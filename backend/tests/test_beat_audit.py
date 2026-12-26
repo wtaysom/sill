@@ -133,13 +133,24 @@ def test_missing_or_malformed_receipt_has_no_window(tmp_path, payload):
     assert audit.load_window(receipt) is None
 
 
+def test_receipt_accepts_128_levels_including_the_outer_object(tmp_path):
+    # Neither brackets in a string nor an escaped quote change its depth.
+    nested = '"' + "[{" * 128 + "\\"
+    for _ in range(127):
+        nested = [nested]
+    assert audit.load_window(write_receipt(tmp_path, nested=nested)) is not None
+
+
+@pytest.mark.parametrize("arrays", [128, 10_000])
 @pytest.mark.parametrize("entry_point", ["window", "snapshot"])
-def test_deeply_nested_receipt_leaves_evidence_unchecked(tmp_path, entry_point):
+def test_deeply_nested_receipt_leaves_evidence_unchecked(tmp_path, entry_point, arrays):
     receipt = write_receipt(tmp_path, new_outputs=["note.md"])
     (tmp_path / "note.md").write_text("New Markdown\n", encoding="utf-8")
     config = audit.load_audit_config(write_json(tmp_path / "beats.json", {}), tmp_path)
     contents = receipt.read_text(encoding="utf-8")
-    nested = "[" * 10_000 + "null" + "]" * 10_000
+    # 128 arrays inside the receipt exceed its limit by one, even on a
+    # decoder that can read the original 10,000-array example.
+    nested = "[" * arrays + "null" + "]" * arrays
     receipt.write_text(contents[:-1] + f', "nested": {nested}' + "}", encoding="utf-8")
 
     if entry_point == "window":

@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from _store import core
 import _store
+from scripts import bounded_json
 from _harness import hook_session_id, hook_session_path_key, own_words, typed_text
 from _recall_state import record_shown
 
@@ -609,7 +610,7 @@ def build_time_header(session_id: str, project: str, *, typed: bool = True,
 
 # Main execution
 try:
-    input_data = json.load(sys.stdin)
+    input_data = bounded_json.load(sys.stdin)
 except (ValueError, RecursionError):
     sys.exit(0)
 if not isinstance(input_data, dict):
