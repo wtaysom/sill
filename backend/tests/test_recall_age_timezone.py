@@ -31,6 +31,7 @@ Needs no docker, database, or network.
 """
 
 import ast
+import datetime as datetime_module
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -69,6 +70,25 @@ def test_every_shape_the_store_emits_parses_to_an_aware_utc_instant(raw):
     assert parsed.tzinfo is not None, "naive datetimes reintroduce the bug"
     assert parsed.utcoffset() == timedelta(0)
     assert (parsed.year, parsed.month, parsed.day, parsed.hour) == (2026, 8, 6, 18)
+
+
+@pytest.mark.parametrize("fraction, micros", [
+    ("", 0), (".1", 100000), (".16", 160000), (".164", 164000),
+    (".0164", 16400), (".16477", 164770), (".164779", 164779),
+])
+def test_postgres_trims_trailing_zeros_even_on_python_310(monkeypatch, fraction, micros):
+    class StrictDatetime(datetime):
+        @classmethod
+        def fromisoformat(cls, text):
+            # Make a newer interpreter enforce 3.10's restriction on fractions.
+            if match := re.search(r"\.(\d+)", text):
+                if len(match[1]) not in (3, 6):
+                    raise ValueError("invalid fraction")
+            return super().fromisoformat(text)
+
+    monkeypatch.setattr(datetime_module, "datetime", StrictDatetime)
+    parsed = parse_db_timestamp(f"2026-08-06 18:25:21{fraction}+00")
+    assert parsed == datetime(2026, 8, 6, 18, 25, 21, micros, timezone.utc)
 
 
 def test_the_two_digit_offset_postgres_emits_is_handled():

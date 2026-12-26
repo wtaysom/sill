@@ -234,13 +234,19 @@ relevant memories when you submit a prompt, check the attribution of what
 gets stored, and watch for a few patterns in replies.
 [Hooks](docs/hooks.md) describes each one and which client it runs in.
 
-The prompt hook's `[TIME]` line counts messages you typed and shows
-the gap between them. You see a short summary with relative ages. The
-assistant sees the local date each memory was stored, when available.
-`on="..."` marks a name or quoted phrase lookup, or points to a
-sentence in a long message. Unlabelled memories came from the whole
-message. Long messages share a limit across parts, so a missing topic
-can still be worth looking up.
+The prompt hook's `[TIME]` line counts messages you typed. Your terminal
+shows `msg #2 this session · 7h 14m since your last message.` The
+assistant sees the same count and gap as `typed user message #2 this
+session · 7h 14m since the previous typed message.`
+
+Your summary shows relative ages. The assistant sees the local date
+Sill stored each memory (`stored=2026-12-26`), when available.
+`on="..."` marks a name or quoted phrase lookup, or quotes the part of
+a long message that prompted recall. The parts share a limit, so a
+missing topic can still be worth looking up. Unmarked rows come from
+ordinary recall. It uses your message and, when the hook can read it,
+the previous exchange. This also applies if the parts of a long
+message find nothing and the hook tries ordinary recall.
 
 You choose where they apply:
 

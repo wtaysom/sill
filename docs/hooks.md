@@ -200,6 +200,15 @@ back without the settings. The settings must follow `env` directly: an
 option to `env` in front of them, such as `-i`, is not read, and what
 follows it is not kept.
 
+**Ordinary recall.** The hook searches with the opening of your
+message and its keywords. When it can read the previous exchange, it
+also searches with the end of the assistant's last reply and the
+message you sent before that reply. A memory can therefore turn up
+for a topic you didn't mention this time. The hook can read that
+exchange from a Claude Code transcript. It doesn't yet read it from
+the Codex transcript format, even though the clock can count messages
+in both.
+
 **Long messages.** A typed prompt over 2,000 characters is recalled
 for passage by passage (`plugin/hooks/_recall_passages.py`). Earlier
 versions skipped recall for any prompt that long. The message is split
@@ -236,14 +245,19 @@ heading gives the limit across passages (`SILL_RECALL_MAX_MEMORIES`,
 five by default). Quoted phrases can add more rows. A passage with
 no row here may still have memories in the store.
 
-For each passage result, `on="..."` shows the sentence that shares
-the most distinct keywords with the displayed memory. Ties go to the
-earliest sentence. With no shared keywords the label shows the opening
-of the passage. This is a hint for the reader. The search still uses
-the passage, which can span more than one topic.
+For each passage result, `on="..."` quotes up to 60 characters from the
+passage. The hook looks for the sentence that shares the most distinct
+keywords with the displayed memory. It treats some English word forms
+alike, such as “invoice” and “invoices”. Ties go to the earliest
+sentence. If no keywords match or the choice fails, the label shows
+the opening of the passage. The search still uses the passage, which
+can span more than one topic.
 
 `SILL_RECALL_MIN_SIMILARITY` applies as it does to a short prompt. If the
-passages find nothing, the opening of the message is asked the old way.
+passages find nothing and time remains, the hook tries ordinary recall
+with the message's opening, its keywords and the previous exchange
+when available.
+
 A long prompt nobody typed, such as a task notification or a workflow
 report, still gets the header alone. The optional conversation search
 is asked with the first 2,000 characters of what you typed.
@@ -350,14 +364,17 @@ additions first.
 
 **Reading the results.** The assistant sees `on="..."` for a name or
 phrase lookup, even when ordinary recall also found the memory. A row
-without a label came from recall for the whole message. A phrase can
-appear alongside another label, including a sentence from a long
-message. Each label shows up to 60 characters. Check the memory itself
-to see whether it answers the question.
+without a label came from ordinary recall and may relate to the
+previous exchange. A phrase can appear alongside another label,
+including a passage from a long message. Each label shows
+up to 60 characters. For a long memory, the excerpt shows the phrase
+or its individual words where present. If the row also has a name
+label, the hook keeps the excerpt for the name. Check the memory
+itself to see whether it answers the question.
 
-Inside the brackets, `written=2026-12-26` gives the local date the
-memory was stored, when available. This can help interpret words like
-“next month”. `imp=` gives the memory's importance. The summary you see
+Inside the brackets, `stored=2026-12-26` gives the local date Sill
+stored the memory, when available. The original statement may be
+older. `imp=` gives the memory's importance. The summary you see
 uses relative ages, such as `epis (today)`. Both displays omit search
 scores because fast recall, hybrid recall and separate lookups use
 different scales.
@@ -373,9 +390,10 @@ the hook continues with the other results. It logs `Name lookup could
 not complete` or `Quoted-phrase lookup could not complete`. If fetching
 the full text fails, the hook logs `Full content fetch failed` and
 shows the ordinary recall previews in their original order, including
-any result a name displaced. If ordinary recall found nothing, it
-shows the previews from name and phrase searches instead. The log
-says which previews it used.
+any result a name displaced. Phrase labels stay on matching previews,
+even if the words lie beyond the preview. If ordinary recall found
+nothing, the hook shows the previews from name and phrase searches
+instead. The log says which previews it used.
 
 **Cost.** A message with no eligible names or phrases triggers no
 additional searches. At a limit of one memory, the hook skips name
@@ -410,9 +428,20 @@ The similarity thresholds are fixed. Changing
 doesn't adjust them. In a smaller store, more names are likely to
 fall below the 20-memory cutoff.
 
-**The `[TIME]` header.** `typed user message #N this session · <gap>
-since the previous typed message` counts only the messages you typed
-in this session. It is read from the session's own transcript
+**The `[TIME]` header.** Your terminal summary (`systemMessage`) and
+the assistant's context (`additionalContext`) show the same local
+time, count and gap. Only messages you typed count. After the clock,
+the wording depends on who reads it.
+
+| Prompt | Your terminal | Assistant's context |
+|---|---|---|
+| In this session | `msg #2 this session · 7h 14m since your last message.` | `typed user message #2 this session · 7h 14m since the previous typed message.` |
+| Queued while the assistant was working | `msg #2 this session · sent 1m 58s ago, 1m 1s after your last message.` | `typed user message #2 this session · sent 1m 58s ago, 1m 1s after the previous typed message.` |
+| First recorded in a project | `first exchange recorded for garden.` | `first typed user message recorded for garden.` |
+| New session | `new session (msg #1) · last worked in garden 1h 30m ago` | `new session (typed user message #1) · last typed user message in garden 1h 30m ago` |
+| Task notice | `not a typed message · 10m 45s since the last typed message (#2 this session).` | `not a typed message · 10m 45s since the last typed user message (#2 this session).` |
+
+The hook reads the count and gap from the session's own transcript
 (`plugin/hooks/_session_clock.py`), found through the `transcript_path`
 the harness hands the hook. A `prompt_id`, when the harness gives one,
 tells the prompt's own transcript entry from an earlier message with
@@ -420,16 +449,18 @@ the same words. Earlier versions read one `session_activity` row per
 project that every prompt overwrote, so a background task notice or a
 second session in the same project reset the gap and the count.
 
-- A prompt nobody typed gets `not a typed message · <gap> since the
-  last typed user message (#N this session)` and does not advance the row.
-- A message sent while the assistant was working is measured from when
-  you sent it, as in `sent 1m 58s ago, 1m 1s after the previous typed message`.
-- A session's first message still reads the project row, as in
-  `new session (typed user message #1) · last typed user message in <project> <gap> ago`.
+- A prompt nobody typed leaves the row alone. Without a known gap,
+  both lines end with `not a typed message.`
+- For a queued message the gap ends when you sent it. After a minute
+  in the queue, both lines also say how long ago you sent it.
+- A session's first message reads the project row. After a break of
+  two hours or more between sessions, both lines add
+  `— consider what may have changed upstream since.`
 - Without a readable transcript the row answers as before. Claude Code
   documents `transcript_path` for every hook event. Whether Codex
   passes one to `UserPromptSubmit` is not confirmed in this repository,
-  so a Codex session may get the row.
+  so a Codex session may get the row. If neither source can supply
+  timing for a typed message, both readers get just the clock.
 
 **What counts as typed.** A prompt is taken as typed unless it opens
 with `<` or `System:`, or is the desktop app's request for a suggested
@@ -504,7 +535,9 @@ The hook skips a path with a component named `logs`, `data`, `.git`,
 `.jsonl`, `.csv`, `.sqlite` or `.db`.
 
 The context reads `[WRITE RECALL] Context for <path>:` followed by one
-line for each memory with its type, score, full id and source details.
+line for each memory with its type, full id and source details.
+The hook combines fast and hybrid results and omits their scores
+because the two searches use different scales.
 When the store cannot answer it reads `[sill] Write recall unavailable;
 this path can be retried.`
 

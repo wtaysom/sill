@@ -72,7 +72,7 @@ def run_hook(prompt_hook, prompt, stubs=None, sid="long-message-test-session", w
     hook = prompt_hook.head()
     calls = []
     hook.__dict__.update(
-        build_time_header=lambda sid, project, **kw: TIME_HEADER,
+        build_time_header=lambda sid, project, **kw: (TIME_HEADER, TIME_HEADER),
         query_memories_vector=lambda prompt, keywords=None: calls.append("sill") or [dict(ROW)],
         search_episodic_memory=lambda query: calls.append("history") or [],
     )
@@ -543,9 +543,8 @@ def test_a_memory_count_of_zero_skips_store_recall_for_a_long_message_too(prompt
 def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook, monkeypatch):
     monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "3")
     out = prompt_hook.head().format_results([dict(PASSAGE_ROW)], [])
-    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] Long message recalled part by part. "
-                                   "Up to 3 rows (shared matches first, then parts in turn). "
-                                   "on= shows the closest sentence. Parts without rows may still have memories.")
+    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] The parts of this long message share up to 3 rows. "
+                                   "on= quotes the part each row was recalled for. Parts without rows may still have memories.")
     hint = PASSAGE_ROW["passage_text"].replace('"', "'")[:60]      # one line: sixty characters, quotes made safe
     assert hint == "You said the 'ledgers' were burned — They were sold to a dea"
     assert f' on="{hint}…"]' in out
@@ -560,6 +559,44 @@ def test_the_label_follows_the_memory_to_a_later_sentence_of_its_part(prompt_hoo
     assert "band cost" not in out
 
 
+def test_a_limit_of_one_is_one_row(prompt_hook, monkeypatch):
+    monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "1")
+    out = prompt_hook.head().format_results([PASSAGE_ROW], [], log_ids=False)
+    assert "The parts of this long message share up to 1 row." in out
+
+
+@pytest.mark.parametrize("sentence, content", [
+    ("Which invoices are unpaid?", "Every invoice over 250 pounds is countersigned by a churchwarden."),
+    ("Was the boiler serviced?", "The annual service costs 185 pounds."),
+    ("What did the service cost?", "The boiler was serviced in September."),
+])
+def test_word_endings_do_not_hide_the_matching_sentence(prompt_hook, sentence, content):
+    row = dict(ROW, passage_text="How many bells are there? " + sentence, content=content)
+    assert f'on="{sentence}"' in prompt_hook.head().format_results([row], [], log_ids=False)
+
+
+@pytest.mark.parametrize("where", ["memory", "sentence"])
+def test_labels_use_shared_keywords_beyond_the_first_eight(prompt_hook, where):
+    prefix = "oak elm ash yew fir pine cedar birch "
+    sentence = (prefix if where == "sentence" else "") + "invoices?"
+    content = (prefix if where == "memory" else "") + "invoices"
+    row = dict(ROW, passage_text="How many bells? " + sentence, content=content)
+    assert f'on="{sentence}"' in prompt_hook.head().format_results([row], [], log_ids=False)
+
+
+def test_a_fault_choosing_the_sentence_keeps_the_opening_and_the_block(prompt_hook):
+    hook = prompt_hook.head()
+    part = "How many bells? Which invoices are unpaid?"
+    row = dict(ROW, passage_text=part, content="Unpaid invoices are kept in the drawer.")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("cannot choose a sentence")
+
+    hook.extract_keywords = broken
+    kept, _ = hook.fit_to_cap([row], [])
+    assert f'on="{part}"] {row["content"]}' in hook.format_results(kept, [], log_ids=False)
+
+
 def test_no_shared_content_words_leaves_the_opening_as_the_hint(prompt_hook):
     part = "Where are the keys? The clerk stopped by."
     out = prompt_hook.head().format_results([dict(ROW, content="The board met by moonlight.", passage_text=part)],
@@ -567,9 +604,10 @@ def test_no_shared_content_words_leaves_the_opening_as_the_hint(prompt_hook):
     assert f'on="{part}"]' in out
 
 
-def test_a_memory_recalled_the_old_way_prints_as_before(prompt_hook):
+def test_ordinary_recall_names_both_inputs_even_without_a_lookup(prompt_hook):
     out = prompt_hook.head().format_results([dict(ROW)], [])
-    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories:\n")
+    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] Ordinary recall uses this message and the previous "
+                                   "exchange when available.")
     assert "on=" not in out
 
 
@@ -830,7 +868,7 @@ def test_a_hung_store_costs_a_long_message_one_wait_and_is_reported(prompt_hook,
 
     monkeypatch.setattr(core, "recall_rows", hung)
     monkeypatch.setattr(core, "fused_recall", second_ask)
-    hook.build_time_header = lambda sid, project, **kw: TIME_HEADER
+    hook.build_time_header = lambda sid, project, **kw: (TIME_HEADER, TIME_HEADER)
     hook.search_episodic_memory = lambda query: []
     out = prompt_hook.run(hook, payload_for(prompt_hook, LONG_TYPED))
     assert asked and clock[0] == 1015.0

@@ -345,66 +345,86 @@ NOW = utc("2026-11-24T15:20:58.176Z")
 STOMPED = {"prev_session": "another-session", "gap_seconds": 4, "count": 1}
 
 
+def time_lines(assistant, terminal, now=NOW):
+    clock = now.astimezone().strftime("[TIME] %a %Y-%m-%d %H:%M %Z")
+    return f"{clock} · {assistant}", f"{clock} · {terminal}"
+
+
 def test_a_typed_message_reads_its_gap_from_its_own_transcript(prompt_hook, tmp_path):
     """Another session has just overwritten the project's row; this session's header does not care."""
     hook = prompt_hook.head()
     advances = stub_row(hook, STOMPED)
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW,
                                     transcript_path=evening(tmp_path), now=NOW)
-    assert "typed user message #3 this session · 4h 33m since the previous typed message." in header
-    assert "new session" not in header
+    assert header == time_lines("typed user message #3 this session · 4h 33m since the previous typed message.",
+                                "msg #3 this session · 4h 33m since your last message.")
     assert advances == [("this-session", "/x/garden")]
 
 
 def test_a_notice_gets_a_header_and_does_not_advance_the_clock(prompt_hook, tmp_path):
     hook = prompt_hook.head()
     advances = stub_row(hook, STOMPED)
+    now = utc("2026-11-24T10:58:35Z")
     header = hook.build_time_header("this-session", "/x/garden", typed=False, prompt=NOTICE,
-                                    transcript_path=evening(tmp_path), now=utc("2026-11-24T10:58:35Z"))
+                                    transcript_path=evening(tmp_path), now=now)
     assert advances == []
-    assert header.startswith("[TIME] ")
-    assert "not a typed message" in header
-    assert "10m 45s since the last typed user message (#2 this session)" in header
-    assert "your last message" not in header
+    assert header == time_lines("not a typed message · 10m 45s since the last typed user message (#2 this session).",
+                                "not a typed message · 10m 45s since the last typed message (#2 this session).", now)
 
 
 def test_a_queued_message_says_when_it_was_sent(prompt_hook, tmp_path):
     hook = prompt_hook.head()
     stub_row(hook, STOMPED)
+    now = utc("2026-11-24T04:40:09.401Z")
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=QUEUED_TEXT,
-                                    transcript_path=queued_session(tmp_path),
-                                    now=utc("2026-11-24T04:40:09.401Z"))
-    assert "typed user message #2 this session · sent 1m 58s ago, 1m 1s after the previous typed message." in header
+                                    transcript_path=queued_session(tmp_path), now=now)
+    assert header == time_lines(
+        "typed user message #2 this session · sent 1m 58s ago, 1m 1s after the previous typed message.",
+        "msg #2 this session · sent 1m 58s ago, 1m 1s after your last message.", now)
 
 
 def test_a_notice_with_no_transcript_still_gets_the_wall_clock(prompt_hook):
     hook = prompt_hook.head()
     advances = stub_row(hook, STOMPED)
     header = hook.build_time_header("this-session", "/x/garden", typed=False, prompt=NOTICE, now=NOW)
-    assert advances == [] and header.startswith("[TIME] ") and "not a typed message" in header
+    assert advances == []
+    assert header == time_lines("not a typed message.", "not a typed message.")
 
 
-def test_the_first_message_of_a_session_reports_the_gap_across_sessions(prompt_hook, tmp_path):
+@pytest.mark.parametrize("gap, elapsed", [
+    (7199, "1h 59m ago"),
+    (3 * 86400, "3d 0h ago — consider what may have changed upstream since."),
+])
+def test_the_first_message_of_a_session_reports_the_gap_across_sessions(prompt_hook, tmp_path, gap, elapsed):
     hook = prompt_hook.head()
-    stub_row(hook, {"prev_session": "an-older-session", "gap_seconds": 3 * 86400, "count": 1})
+    stub_row(hook, {"prev_session": "an-older-session", "gap_seconds": gap, "count": 1})
     path = write(tmp_path / "new.jsonl")
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW,
                                     transcript_path=path, now=NOW)
-    assert "new session (typed user message #1) · last typed user message in garden 3d 0h ago" in header
+    assert header == time_lines(f"new session (typed user message #1) · last typed user message in garden {elapsed}",
+                                f"new session (msg #1) · last worked in garden {elapsed}")
 
 
 def test_the_first_recorded_exchange_names_the_user(prompt_hook):
     hook = prompt_hook.head()
     stub_row(hook, {"prev_session": "", "gap_seconds": -1, "count": 1})
     header = hook.build_time_header("this-session", "/x/garden", now=NOW)
-    assert header.endswith("first typed user message recorded for garden.")
+    assert header == time_lines("first typed user message recorded for garden.", "first exchange recorded for garden.")
+
+
+def test_no_transcript_or_project_row_gives_both_readers_just_the_clock(prompt_hook):
+    hook = prompt_hook.head()
+    stub_row(hook, None)
+    clock = NOW.astimezone().strftime("[TIME] %a %Y-%m-%d %H:%M %Z")
+    assert hook.build_time_header("this-session", "/x/garden", now=NOW) == (clock, clock)
 
 
 def test_without_a_readable_transcript_the_row_answers_as_before(prompt_hook):
     hook = prompt_hook.head()
     stub_row(hook, {"prev_session": "this-session", "gap_seconds": 125, "count": 7})
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW, now=NOW)
-    assert "typed user message #7 this session · 2m 5s since the previous typed message." in header
+    assert header == time_lines("typed user message #7 this session · 2m 5s since the previous typed message.",
+                                "msg #7 this session · 2m 5s since your last message.")
 
 
 def test_without_the_clock_module_the_row_answers(prompt_hook, tmp_path):
@@ -413,13 +433,15 @@ def test_without_the_clock_module_the_row_answers(prompt_hook, tmp_path):
     stub_row(hook, {"prev_session": "this-session", "gap_seconds": 125, "count": 7})
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW,
                                     transcript_path=evening(tmp_path), now=NOW)
-    assert "typed user message #7 this session · 2m 5s since the previous typed message." in header
+    assert header == time_lines("typed user message #7 this session · 2m 5s since the previous typed message.",
+                                "msg #7 this session · 2m 5s since your last message.")
 
 
 def test_the_old_two_argument_call_still_works(prompt_hook):
     hook = prompt_hook.head()
     stub_row(hook, {"prev_session": "this-session", "gap_seconds": 125, "count": 7})
-    assert "typed user message #7 this session" in hook.build_time_header("this-session", "/x/garden")
+    assistant, terminal = hook.build_time_header("this-session", "/x/garden")
+    assert "typed user message #7 this session" in assistant and "msg #7 this session" in terminal
 
 
 def test_whether_a_prompt_was_typed_does_not_depend_on_the_optional_modules(prompt_hook):

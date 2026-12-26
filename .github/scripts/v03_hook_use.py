@@ -6,15 +6,14 @@ command the installer wrote, as a process, with the payload Claude Code sends
 and again with the payload Codex sends. What the hook printed is kept whole,
 so that a reader can later be shown exactly what an assistant would be shown.
 
-What is proved, and what is not. The name lookup and the quoted-phrase lookup
-only add to what recall shows, so a run that shows memories proves nothing
-about them. Each case is run with both lookups on, names alone, both off,
+Each lookup case is run with both lookups on, names alone, both off,
 phrases alone and both on again. The same memory must appear under the
 expected label every time the relevant lookup is on. Both controls must
 show ordinary recall without that memory, or, for a phrase, both may
-show it unlabelled. Inconclusive cases count for nothing and the log
-prints exactly what their controls showed. Each harness must demonstrate
-both a name gain and a phrase match, and no case may fail.
+show it unlabelled. The latter proves only that the phrase labels a memory
+already shown. Each harness must show each lookup bringing in a memory
+absent from both controls. Inconclusive cases count for nothing and the
+log prints exactly what their controls showed. No case may fail.
 
 The memories are built for this (v03_rehearsal_memories.jsonl): sixteen are
 about one subject, more than the fifteen rows a recall lane returns, and the
@@ -28,6 +27,7 @@ follow Codex's hook documentation and are not confirmed by a capture in this
 repository. No client is started here: that a client fires the hook and shows
 its text to the model is not tested by this job.
 """
+from datetime import date
 import hashlib
 import json
 import os
@@ -41,6 +41,8 @@ from uuid import NAMESPACE_URL, uuid5
 HERE = Path(__file__).resolve().parent
 MESSAGES_FILE = HERE / "v03_rehearsal_messages.json"
 SHAPES = ("claude", "codex")
+BROUGHT_IN = "PASS (brought in)"
+LABELLED = "PASS (labelled)"
 OFF = {"SILL_RECALL_NAME_LOOKUPS": "0", "SILL_RECALL_QUOTED_LOOKUPS": "0"}
 LOOKUP_RUNS = {"on-1": {}, "name-only": {"SILL_RECALL_QUOTED_LOOKUPS": "0"}, "off": OFF,
                "phrase-only": {"SILL_RECALL_NAME_LOOKUPS": "0"}, "on-2": {}}
@@ -53,6 +55,12 @@ OUTAGE = ("Selected store unavailable", "Store recall failed")
 BROKEN = ("Recall store unavailable", "Full content fetch failed", "Name lookups error", "lookup error",
           "module not loaded", "Passage recall error", "lookup could not complete", "ran out of time")
 MEMORY_LINE = re.compile(r"^  \d+\. \[")
+ORDINARY_HEADING = ("[SPONTANEOUS RECALL] Ordinary recall uses this message and the previous exchange "
+                    "when available.")
+LOOKUP_HEADING = ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
+                  "ordinary recall uses this message and the previous exchange when available.")
+LONG_HEADING = ("[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
+                "on= quotes the part each row was recalled for. Parts without rows may still have memories.")
 
 
 def require(condition, message):
@@ -137,17 +145,20 @@ def prompt_command(text):
 
 def memories_in(context):
     """The numbered memory lines of a hook's context: id (its first eight characters, as printed),
-    importance, the on="..." label if any, and the text. Only v0.3.0 prints scores."""
+    importance, storage date, all on="..." labels in order and the text. Only v0.3.0 prints scores."""
     out = []
     for line in (context or "").split("\n"):
         if not MEMORY_LINE.match(line):
             continue
-        label = re.search(r' on="([^"]*)"\] ', line)
-        head, body = (line[:label.start()], line[label.end():]) if label else (line.partition("] ")[0::2])
+        # Labels end the metadata. Consume them together, even if a quote contains "] ".
+        end = re.search(r'(?: on="[^"]*")*\] ', line)
+        head, body = (line[:end.start()], line[end.end():]) if end else (line, "")
+        labels = re.findall(r' on="([^"]*)"', end.group()) if end else []
         memory_id = re.search(r"\bid=([0-9a-f]{8})\b", head)
         importance = re.search(r"\bimp=(\d+(?:\.\d+)?|\?),", head)
+        stored = re.search(r"\bstored=(\S+)", head)
         memory = {"id": memory_id.group(1) if memory_id else None, "imp": importance.group(1) if importance else None,
-                  "on": label.group(1) if label else None, "content": body}
+                  "stored": stored.group(1) if stored else None, "on": labels, "content": body}
         if score := re.search(r"\bscore=([0-9.]+|\?)", head):
             memory["score"] = score.group(1)
         out.append(memory)
@@ -240,35 +251,55 @@ def holds(label, content):
     return bool(words) and all(word in text for word in words)
 
 
-def matches_snippet(shown, stored):
-    """Every fixture fits in focus_snippet's 400 characters. Longer seed memories
-    show the opening and one or two windows, each copied in order from the text.
-    """
+def matches_snippet(shown, stored, *, phrase=False):
+    """Check the entire short memory or each excerpt in order against the stored text."""
     flat = " ".join(stored.split())
     if len(flat) <= 400:
         return shown == flat
-    opening, *windows = shown.split(" … ")
-    if opening != flat[:120] or not 1 <= len(windows) <= 2:
-        return False
-    end = 120
+    windows = shown.split(" … ")
+    end = 0
+    if phrase:
+        # A phrase can straddle the opening or need several shorter windows.
+        # judge_twin separately checks that every word is actually visible.
+        if len(shown) > 406:
+            return False
+    else:
+        if windows.pop(0) != flat[:120] or not 1 <= len(windows) <= 2:
+            return False
+        end = 120
     for window in windows:
         start = flat.find(window, end)
-        if not window or start < 0 or window != flat[start:start + 140]:
+        if not window or start < 0 or (not phrase and window != flat[start:start + 140]):
             return False
         end = start + len(window)
     return True
 
 
-def evidence_error(run, content_of):
+def evidence_error(run, content_of, *, kind=None):
     if not run["log"].strip():
         return "no hook log to check for lookup failures"
+    for display in ("additional_context", "system_message"):
+        if "score=" in run[display]:
+            return f"the upgraded hook still prints a score in {display}"
+    # Both frozen transcripts contain one previous typed message. The clock
+    # and gap depend on when the job runs, but must agree across displays.
+    timing = re.fullmatch(r"(\[TIME\] [^·]+) · typed user message #2 this session · "
+                          r"(\d+s|\d+m \d+s|\d+h \d+m|\d+d \d+h) since the previous typed message\.",
+                          run["additional_context"].partition("\n")[0])
+    if not timing:
+        return "the assistant's time line must give typed user message #2 and its gap"
+    clock, gap = timing.groups()
+    if run["system_message"].partition("\n")[0] != f"{clock} · msg #2 this session · {gap} since your last message.":
+        return "the terminal time line must give msg #2 with the same clock and gap"
     for memory in run["memories"]:
-        if "score" in memory:
-            return "the upgraded hook still prints a score"
+        try:
+            date.fromisoformat(memory["stored"] or "")
+        except ValueError:
+            return f'memory {memory["id"]} has no valid stored= date'
         text = content_of(memory["id"])
         if text is None:
             return f'memory {memory["id"]} is not in the store'
-        if not matches_snippet(memory["content"], text):
+        if not matches_snippet(memory["content"], text, phrase=kind == "phrase" and bool(memory["on"])):
             return f'memory {memory["id"]} shows text that does not match its stored content'
 
 
@@ -277,7 +308,7 @@ def controls_for(case):
 
 
 def judge_twin(case, runs, content_of):
-    """(PASS | INCONCLUSIVE | FAIL, why) for the five runs of one message.
+    """(BROUGHT_IN | LABELLED | INCONCLUSIVE | FAIL, why) for five runs of one message.
 
     `content_of(id)` gives the stored text of a memory by the eight characters the hook prints.
     """
@@ -293,47 +324,58 @@ def judge_twin(case, runs, content_of):
     for which, run in runs.items():
         if which in controls and not run["memories"]:
             return "FAIL", f"{which} showed no memories from ordinary recall"
-        error = evidence_error(run, content_of)
+        error = evidence_error(run, content_of, kind=case["kind"])
         if error:
             return "FAIL", f"{which}: {error}"
         for memory in run["memories"]:
-            label = memory["on"]
-            if label is None:
-                continue
-            if which in controls:
-                return "FAIL", f'{which} printed on="{label}" with the {case["kind"]} lookup switched off'
-            if label in case.get("forbidden", ()):
-                return "FAIL", f'on="{label}" in {which}: the documents say that is not looked up here'
-            if label not in wanted | fallback:
-                return "FAIL", f'on="{label}" in {which} is not a name or phrase of this message'
-            if not holds(label, memory["content"]):
-                return "FAIL", f'memory {memory["id"]} is shown on="{label}" and does not hold those words'
+            for label in memory["on"]:
+                if which in controls:
+                    return "FAIL", f'{which} printed on="{label}" with the {case["kind"]} lookup switched off'
+                if label in case.get("forbidden", ()):
+                    return "FAIL", f'on="{label}" in {which}: the documents say that is not looked up here'
+                if label not in wanted | fallback:
+                    return "FAIL", f'on="{label}" in {which} is not a name or phrase of this message'
+                if not holds(label, memory["content"]):
+                    return "FAIL", f'memory {memory["id"]} is shown on="{label}" and does not hold those words'
+        heading = LOOKUP_HEADING if any(m["on"] for m in run["memories"]) else ORDINARY_HEADING
+        if run["memories"] and heading not in run["additional_context"].splitlines():
+            return "FAIL", f"{which} has the wrong recall heading"
 
-    def brought(which):
-        return {(m["id"], m["on"]) for m in runs[which]["memories"] if m["on"] in wanted}
+    def labelled(which):
+        return {(m["id"], label) for m in runs[which]["memories"] for label in m["on"] if label in wanted}
 
-    first, second, alone = brought("on-1"), brought("on-2"), brought(case["kind"] + "-only")
+    first, second, alone = labelled("on-1"), labelled("on-2"), labelled(case["kind"] + "-only")
     ordinary = [memory for which in controls for memory in runs[which]["memories"]]
+    if case["case"] == "quoted-title":
+        # Only the note contains the title intact. Adding the other memory
+        # with the words apart cannot excuse a missing label on the note.
+        title, = case["labels"]
+        notes = {m["id"] for m in ordinary if title.casefold() in m["content"].casefold()}
+        for which in runs:
+            if which not in controls:
+                for mid in notes:
+                    if (mid, title) not in labelled(which):
+                        return "FAIL", f'{which} did not show note {mid} on="{title}"'
     off, other_only = ({m["id"] for m in runs[which]["memories"]} for which in controls)
     consistent = first & second & alone
     gain = sorted((mid, label) for mid, label in consistent if mid not in off | other_only)
     if gain:
         shown = ", ".join(f'{mid} on="{label}"' for mid, label in gain)
-        return "PASS", f"{shown} with both lookups and with the {case['kind']} lookup alone, absent in both controls"
+        return BROUGHT_IN, f"{shown} with both lookups and with the {case['kind']} lookup alone, absent in both controls"
     if case["kind"] == "phrase":
         # Any label in either control already failed above. A row in only one
         # control proves neither a consistent addition nor a consistent relabelling.
         marked = sorted((mid, label) for mid, label in consistent if mid in off & other_only)
         if marked:
             shown = ", ".join(f'{mid} on="{label}"' for mid, label in marked)
-            return "PASS", f"{shown} with both lookups and with the phrase lookup alone, unlabelled in both controls"
+            return LABELLED, f"{shown} with both lookups and with the phrase lookup alone, unlabelled in both controls"
     if first != second:
         return "INCONCLUSIVE", "the two runs with the lookups on showed different memories under the label"
     if first != alone:
         return "INCONCLUSIVE", f"the {case['kind']} lookup alone showed different memories under the label"
     if first:
         return "INCONCLUSIVE", "ordinary recall showed the same memory, so the lookup added nothing here"
-    used = [memory["on"] for memory in runs["on-1"]["memories"] if memory["on"] in fallback]
+    used = [label for memory in runs["on-1"]["memories"] for label in memory["on"] if label in fallback]
     if used:
         return "INCONCLUSIVE", f'only the fallback on="{used[0]}" was shown: the full name found nothing'
     if any(holds(label, memory["content"]) for memory in ordinary for label in wanted):
@@ -356,14 +398,20 @@ def judge_single(case, run, content_of):
     require(case["expect"] == "long", f"unknown expectation {case['expect']!r}")
     heading = next((line for line in lines if line.startswith("[SPONTANEOUS RECALL]")), "")
     unlabelled = [memory["id"] for memory in run["memories"] if not memory["on"]]
-    limit = re.match(r"\[SPONTANEOUS RECALL\] Long message recalled part by part\. Up to (\d+) rows?\b", heading)
-    if not limit or "parts in turn" not in heading:
-        return "FAIL", "the message was not recalled for passage by passage"
-    # This fixture quotes no phrases, so no rows may follow the passage results.
-    if len(run["memories"]) > int(limit.group(1)):
+    # This fixture uses the default limit and quotes no phrases that could add rows.
+    if heading != LONG_HEADING:
+        return "FAIL", "missing or incorrect long message heading"
+    if len(run["memories"]) > 5:
         return "FAIL", "more memories than the passage limit in the heading"
     if not run["memories"] or unlabelled:
         return "FAIL", f"{len(run['memories'])} memories, {len(unlabelled)} of them without the part they were recalled for"
+    # The rank order can put one or both invoice memories (w01, w02) in the first five.
+    invoices = [m for m in run["memories"] if "Wilfreda Sorrel" in m["content"] and "invoice" in m["content"]]
+    if not invoices:
+        return "FAIL", "no invoice memory to check the treasurer's label"
+    for memory in invoices:
+        if len(memory["on"]) != 1 or not memory["on"][0].startswith("Wilfreda Sorrel is away soon"):
+            return "FAIL", f'memory {memory["id"]} does not quote the sentence about the treasurer'
     return "PASS", f"{len(run['memories'])} memories, each marked with the part it was recalled for"
 
 
@@ -377,15 +425,21 @@ def verdict(twins, singles):
     lines, proved = [], True
     for shape in SHAPES:
         for kind, lookup in (("name", "name lookup"), ("phrase", "quoted-phrase lookup")):
-            passed = sorted(name for name, k, payload, result, _ in twins
-                            if k == kind and payload == shape and result == "PASS")
-            if passed:
-                action = "brought in" if kind == "name" else "labelled"
-                lines.append(f"{shape}: the {lookup} {action} a memory in " + ", ".join(passed) + ".")
+            cases = [(name, result) for name, k, payload, result, _ in twins if k == kind and payload == shape]
+            labelled = sorted(name for name, result in cases if result == LABELLED)
+            if labelled:
+                lines.append(f"{shape}: the {lookup} labelled a memory already shown in " + ", ".join(labelled) + ".")
+            gains = sorted(name for name, result in cases if result == BROUGHT_IN)
+            if gains:
+                lines.append(f"{shape}: the {lookup} brought in a memory in " + ", ".join(gains) + ".")
             else:
                 proved = False
-                lines.append(f"{shape}: the {lookup} was NOT shown to work in any case.")
-    lines += ["FAILED " + line for line in failed] or ["Nothing failed."]
+                lines.append(f"{shape}: the {lookup} was NOT shown to bring in a memory in any case.")
+    lines += ["FAILED " + line for line in failed]
+    if not proved:
+        lines.append("The required gains were not proved.")
+    elif not failed:
+        lines.append("Nothing failed.")
     return proved and not failed, lines
 
 
@@ -394,7 +448,7 @@ def table(rows):
     head = ("case", "payload", "run", "seconds", "exit", "chars", "shown", 'under on="..."')
     body = [(row["case"], row["shape"], row["run"], f"{row['seconds']:.2f}", str(row["exit_code"]),
              str(row["context_chars"]), str(len(row["memories"])),
-             ", ".join(f'{memory["id"]} "{memory["on"]}"' for memory in row["memories"] if memory["on"]) or "-")
+             ", ".join(f'{memory["id"]} "{label}"' for memory in row["memories"] for label in memory["on"]) or "-")
             + (("NOT GOOD: " + "; ".join(row["failures"]),) if row["failures"] else ())
             for row in rows]
     widths = [max(len(line[i]) for line in [head] + body) for i in range(len(head))]
@@ -478,9 +532,9 @@ def use(hooks, messages, content_of):
 def summary(twins_report, singles_report, lines):
     out = ["", "Verdicts:"]
     for item in twins_report:
-        out.append(f"  {item['verdict']:13s} {item['case']} ({item['payload']}): {item['why']}")
+        out.append(f"  {item['verdict']:17s} {item['case']} ({item['payload']}): {item['why']}")
         for which, context in item["controls"].items():
             out.append(f"Ordinary recall for {item['case']} ({item['payload']}, {which})")
             out.append(context)
-    out += [f"  {item['verdict']:13s} {item['case']} ({item['payload']}): {item['why']}" for item in singles_report]
+    out += [f"  {item['verdict']:17s} {item['case']} ({item['payload']}): {item['why']}" for item in singles_report]
     return "\n".join(out + [""] + lines)

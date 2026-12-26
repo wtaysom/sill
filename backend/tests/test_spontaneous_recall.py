@@ -7,8 +7,11 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 HOOK = Path(__file__).resolve().parents[2] / "plugin" / "hooks" / "spontaneous-recall.py"
 
@@ -147,10 +150,27 @@ def test_prompt_recall_current_claude_and_codex_event_injects_expected_context(c
     assert calls[0][2]['limit'] == 5
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="changing the process time zone requires tzset")
+def test_stored_date_crosses_midnight_in_the_local_zone(prompt_hook, monkeypatch):
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", "UTC-8")
+            time.tzset()
+            row = dict(id="b0000001-0000-4000-8000-000000000001", type="semantic", importance=0.6,
+                       created_at="2026-08-06 18:25:21.16+00", speaker="Hester", name="Ignatius Bream",
+                       content="Ignatius Bream is the organist.")
+            text = prompt_hook.head().format_results([row], [], log_ids=False)
+            assert text.splitlines()[1] == (
+                '  1. [semantic, imp=0.6, id=b0000001 stored=2026-08-07 speaker=Hester on="Ignatius Bream"] '
+                'Ignatius Bream is the organist.')
+    finally:
+        time.tzset()
+
+
 def test_the_block_dates_rows_locally_and_the_summary_keeps_only_the_age(prompt_hook):
     hook = prompt_hook.head()
-    # At least one of these instants falls on a different date locally, even on a UTC runner.
-    stamps = ["2026-01-01 00:15:00+14", "2026-01-01 23:45:00-12", datetime.now(timezone.utc).isoformat(),
+    now = datetime.now(timezone.utc).replace(microsecond=160000)
+    stamps = ["2026-01-01 00:15:00+14", "2026-01-01 23:45:00-12", now.strftime("%Y-%m-%d %H:%M:%S.16+00"),
               None, "unreadable", 7]
     rows = [dict(r, type="episodic", importance=0.6, created_at=stamp) for r, stamp in zip(ROWS, stamps)]
     hook.query_memories_vector = lambda *args, **kw: rows
@@ -159,10 +179,12 @@ def test_the_block_dates_rows_locally_and_the_summary_keeps_only_the_age(prompt_
     assert "score=" not in context and context.count("imp=0.6") == len(rows)
     lines = [line for line in context.splitlines() if "Synthetic cedar" in line]
     assert len(lines) == len(rows)
-    for line, stamp in zip(lines[:3], stamps[:3]):
-        local = datetime.fromisoformat(stamp if "T" in stamp else stamp + ":00").astimezone().date()
-        assert f"written={local.isoformat()}" in line.partition("]")[0]
-    assert all("written=" not in line for line in lines[3:])
+    instants = [datetime.fromisoformat(stamp + ":00") for stamp in stamps[:2]] + [now]
+    for line, instant in zip(lines[:3], instants):
+        local = instant.astimezone().date()
+        assert f"stored={local.isoformat()}" in line.partition("]")[0]
+    assert all("stored=" not in line for line in lines[3:])
+    assert "stored=" not in out["systemMessage"]
     summary = out["systemMessage"].splitlines()
     assert "  epis (today) Synthetic cedar finding 3" in summary
     assert "  epis Synthetic cedar finding 5" in summary
@@ -196,3 +218,4 @@ def test_short_prompt_invalid_explicit_instance_reports_unchecked(tmp_path):
     output=json.loads(result.stdout)
     assert '[TIME]' in output['systemMessage']
     assert 'unavailable' in output['systemMessage'].lower()
+    assert output['hookSpecificOutput']['additionalContext'] == output['systemMessage']

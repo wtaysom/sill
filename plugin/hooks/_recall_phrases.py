@@ -1,9 +1,8 @@
 """A phrase you put in quotation marks, looked up by itself.
 
 A few words in double quotation marks are often a name for something already
-in the store: the title of a note, a handle two people have agreed on. Recall
-asks with the whole message, where such a phrase is a few words among many, and
-can come back without the one or two memories that hold it. So each phrase is
+in the store: the title of a note, a handle two people have agreed on. Among
+many other words, the phrase can be easy to miss. So each phrase is
 also asked alone. Its matches are marked with the phrase where they already
 appear, and any new ones follow recall's own rows.
 
@@ -23,8 +22,8 @@ sentence is 0.27. The phrases of one message may add at most three memories.
 
 These numbers were set on one person's store with one embedding model, on
 little evidence: one message that went wrong and a handful of turns tried
-afterwards. They have not been rated on anyone else's store. The lookup only
-adds rows, so what a wrong number costs is noise.
+afterwards. They have not been rated on anyone else's store. A poor threshold
+can add an irrelevant row or label an existing one misleadingly.
 
 This is selection, so it lives with the hook; the lookup itself is
 recall_core.word_rows. Importing this module does nothing.

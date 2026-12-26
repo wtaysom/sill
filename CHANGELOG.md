@@ -30,16 +30,24 @@ All notable changes to Sill are recorded here. Format loosely follows
 ### Changed
 
 - **The prompt hook explains what it recalled.** The assistant sees
-  when each memory was written, where known, and which typed user
-  messages the clock counts. A quoted phrase labels every qualifying
-  match, including memories already shown. For long messages the hook
-  points to a matching sentence and explains how the parts share the
-  limit. A part with no row may still have memories. The hook keeps
-  importance but drops `score` from the assistant's context and your
-  summary because the searches use different scales.
+  the local date Sill stored each memory (`stored=`), when known. The
+  heading explains that ordinary recall uses your message and the
+  previous exchange when available. A quoted phrase labels every qualifying
+  match, including memories already shown. Excerpts show the phrase's
+  words where available unless a name takes priority. For long messages
+  the hook quotes the part that prompted recall and explains how the
+  parts share the limit. A part with no row may still have memories.
+  If you raise the limit, longer rows can leave room for one fewer
+  memory near the output cap. The prompt hook keeps importance but
+  drops `score` from the assistant's context and your summary. The
+  write hook also drops `score`. Both combine results from searches
+  that use different scales.
 
 ### Fixed
 
+- **Memory ages on Python 3.10.** The prompt hook now reads dates
+  and shows relative ages even when PostgreSQL trims trailing zeros
+  from fractional seconds.
 - **The prompt hook handles an invalid working directory.** If
   `CLAUDE_PROJECT_DIR` is unset and the prompt supplies a non-string
   `cwd`, the hook now uses its own working directory instead of
@@ -66,7 +74,7 @@ All notable changes to Sill are recorded here. Format loosely follows
   out the embedder, but a query is cut to 1,000 characters before it is
   embedded, so it protected nothing. A typed long message is now split into
   your own remarks and what you quoted or pasted, and recalled for passage
-  by passage. Each memory shown says which part it was recalled for. A long
+  by passage. Each passage result says which part it was recalled for. A long
   prompt nobody typed still gets the time header alone. The passage design
   was rated blind on 24 long messages from one person, and on nobody
   else's, through that installation's retrieval functions, which differ
@@ -75,6 +83,9 @@ All notable changes to Sill are recorded here. Format loosely follows
   message count came from one database row per project that every prompt
   overwrote, so a background task notice or another session in the same
   project reset them. They are now read from the session's own transcript.
+  Your terminal keeps `msg #2 this session · 7h 14m since your last message.`
+  The assistant sees `typed user message #2 this session · 7h 14m since
+  the previous typed message.`
   A prompt nobody typed says so and leaves the clock alone. A message sent
   while the assistant was working is measured from when it was sent. Notes
   the Claude desktop app puts in front of your message are set aside:

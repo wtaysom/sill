@@ -434,8 +434,9 @@ def test_the_hook_looks_a_name_up_and_says_which_name_brought_the_memory(prompt_
     assert "Ambrose Fenn fell out with the water bailiff" in rows[4]["content"]     # the excerpt shows the name
     printed = hook.format_results(rows, [], log_ids=False)
     assert 'on="Ambrose Fenn"' in printed
-    assert printed.splitlines()[0] == ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. "
-                                      "Unmarked rows are for the whole message.")
+    assert printed.splitlines()[0] == (
+        "[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
+        "ordinary recall uses this message and the previous exchange when available.")
     names = lookups(asked)
     assert names and all("ILIKE" not in sql for sql, _ in names)
     # Each lookup has its own short wait inside the one retrieval window.
@@ -486,7 +487,7 @@ def test_a_failed_content_fetch_restores_the_row_a_name_displaced(prompt_hook, m
 def test_the_whole_hook_prints_the_name(prompt_hook, monkeypatch):
     hook = prompt_hook.head()
     stores(monkeypatch)
-    hook.__dict__.update(build_time_header=lambda sid, project, **kw: "[TIME] Thu 2026-12-24 12:00 CST",
+    hook.__dict__.update(track_session_time=lambda sid, project: None,
                          search_episodic_memory=lambda query: [])
     out = prompt_hook.run(hook, {"hook_event_name": "UserPromptSubmit", "prompt": PROMPT,
                                  "cwd": str(prompt_hook.log_dir.parent), "session_id": "names-test-session",

@@ -1,12 +1,11 @@
 """A phrase you put in quotation marks is looked up by itself.
 
 A few words in quotation marks are often a name for something already in the
-store: the title of a note, a handle two people agreed on. Recall asks with the
-whole message, where the phrase is a few words among many, and can come back
-without the one or two memories that hold it. plugin/hooks/_recall_phrases.py
+store: the title of a note, a handle two people agreed on. Ordinary recall
+can miss the one or two memories that hold it. plugin/hooks/_recall_phrases.py
 picks such phrases out of what the person typed, looks each up alone
-(recall_core.word_rows with `literal`), and the prompt hook adds what they find
-after recall's own rows.
+(recall_core.word_rows with `literal`), and the prompt hook labels matches in
+place and appends new ones after recall's own rows.
 
 The gate was set on one person's store with one embedding model. Invented text
 here. No database and no subprocess: see the prompt_hook fixture in conftest.py.
@@ -338,7 +337,7 @@ def test_a_failed_full_content_fetch_keeps_ordinary_previews_only(prompt_hook, m
     assert [a["name"] for a in asked] == (["hedgerow arithmetic"] if MESSAGE in prompt else [])
     context = out["hookSpecificOutput"]["additionalContext"]
     assert ROW["content"] in context and HELD["content"] not in context
-    assert ("Long message recalled part by part" in context) == (len(prompt) > 2000)
+    assert ("The parts of this long message share" in context) == (len(prompt) > 2000)
     assert exposed == [ROW["id"]]
     assert "Store recall failed" not in out["systemMessage"]
     log = (prompt_hook.log_dir / LOG).read_text()
@@ -385,6 +384,60 @@ def test_the_first_match_already_shown_keeps_its_place_and_gets_the_same_label(p
     assert 'on=' not in lines[1]
     assert lines[2].endswith(f'on="hedgerow arithmetic"] {first["content"]}')
     assert lines[3].endswith(f'on="hedgerow arithmetic"] {second["content"]}')
+
+
+def test_restoring_an_ordinary_preview_keeps_its_phrase_label(prompt_hook, monkeypatch):
+    hook, _ = wired(prompt_hook, monkeypatch, own=(ROW, HELD))
+
+    def unavailable(*args, **kwargs):
+        raise core.RecallUnavailable("unavailable")
+
+    monkeypatch.setattr(core, "full_contents", unavailable)
+    rows = hook.query_memories_vector(MESSAGE)
+    assert [r["id"] for r in rows] == [ROW["id"], HELD["id"]]
+    assert f'on="hedgerow arithmetic"] {HELD["content"]}' in hook.format_results(rows, [], log_ids=False)
+
+
+FILLER = "The vestry reviewed the pattern books. " * 20
+
+
+@pytest.mark.parametrize("long_message", [False, True])
+def test_a_phrase_label_on_an_existing_row_shows_the_phrase_in_the_excerpt(prompt_hook, monkeypatch, long_message):
+    hook, _ = wired(prompt_hook, monkeypatch, own=(ROW, HELD))
+    note = FILLER + "The clerk called it Hedgerow Arithmetic." + FILLER
+    monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
+    message = MESSAGE
+    if long_message:
+        message += FILLER * 3
+        hook._passage_rows = lambda *_: [dict(r, passage_text="Which pattern books did the vestry review?")
+                                         for r in (ROW, HELD)]
+    rows = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert [r["id"] for r in rows] == [ROW["id"], HELD["id"]]
+    assert "Hedgerow Arithmetic" in rows[1]["content"]
+    assert 'on="hedgerow arithmetic"' in hook.format_results(rows, [], log_ids=False).splitlines()[2]
+
+
+@pytest.mark.parametrize("own", [(), (HELD,)])
+def test_a_phrase_excerpt_can_show_separated_words_and_another_phrase(prompt_hook, monkeypatch, own):
+    hook, _ = wired(prompt_hook, monkeypatch, own=own)
+    note = FILLER.join(["Opening.", "Reckoning.", "Winter.", "Coal.", "Field tally.", "End."])
+    monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
+    row, = hook.query_memories_vector('Compare "winter coal reckoning" with "field tally" in the vestry books.')
+    assert row["phrases"] == ["winter coal reckoning", "field tally"]
+    assert all(word in row["content"] for word in ("Reckoning", "Winter", "Coal", "Field tally"))
+    assert len(row["content"]) <= 406
+
+
+@pytest.mark.parametrize("name", ["Wren", "Tobias Wren"])
+def test_a_phrase_label_leaves_a_names_excerpt_alone(prompt_hook, monkeypatch, name):
+    hook, _ = wired(prompt_hook, monkeypatch, own=(HELD,))
+    hook.NAME_LOOKUPS = 1
+    note = FILLER + "Hedgerow arithmetic." + FILLER + name + " kept the books."
+    monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
+    row, = hook.query_memories_vector(f'Did "{name}" call the ledger "hedgerow arithmetic"?')
+    assert row["name"] == name and "hedgerow arithmetic" in row["phrases"]
+    assert row["content"] == core.focus_snippet(note, [name])
+    assert "Wren kept the books." in row["content"]
 
 
 def test_labels_do_not_spend_the_three_places_or_stop_when_they_are_full(prompt_hook, monkeypatch):
@@ -568,8 +621,9 @@ def test_in_a_long_message_the_phrase_rows_follow_the_passage_rows(prompt_hook, 
     assert [row["id"] for row in rows] == [ROW["id"], HELD["id"]]
     assert [a["name"] for a in asked] == ["hedgerow arithmetic"]
     printed = hook.format_results(rows, [], log_ids=False)
-    assert "Up to 5 rows (shared matches first, then parts in turn) plus 1 phrase match." in printed
-    assert "on= shows the closest sentence or a lookup phrase." in printed
+    assert printed.splitlines()[0] == (
+        "[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows, plus 1 phrase match. "
+        "on= quotes the part or phrase each row was recalled for. Parts without rows may still have memories.")
     assert 'on="Why did the harbour board stop paying for the ledgers?"' in printed
     assert 'on="hedgerow arithmetic"' in printed
 
@@ -581,7 +635,33 @@ def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(promp
     assert len(rows) == 1
     printed = hook.format_results(rows, [], log_ids=False)
     assert 'on="Which note did the clerk write?" on="hedgerow arithmetic"' in printed
-    assert "or a lookup phrase" in printed and "plus 1" not in printed
+    assert printed.splitlines()[0] == (
+        "[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
+        "on= quotes the part or phrase each row was recalled for. Parts without rows may still have memories.")
+
+
+@pytest.mark.parametrize("prompt", [MESSAGE, LONG], ids=["short", "long-with-no-passage-hits"])
+def test_an_unmarked_row_can_come_from_the_previous_exchange(prompt_hook, monkeypatch, tmp_path, prompt):
+    hook, _ = wired(prompt_hook, monkeypatch)
+    hook._passage_rows = lambda *_: []
+    question, reply = "When is the magazine due?", "Copy closes on the seventeenth."
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text("".join(json.dumps({"type": role, "message": {"content": text}}) + "\n"
+                                  for role, text in [("user", question), ("assistant", reply)]))
+    hook.input_data = {"transcript_path": str(transcript)}
+
+    def search(sql, **kw):
+        return json.dumps(dict(ROW, content=reply)) if question in sql and reply in sql else ""
+
+    monkeypatch.setattr(core, "_run_sql", search)
+    rows = hook.query_memories_vector(prompt)
+    assert [r["id"] for r in rows] == [ROW["id"], HELD["id"]]
+    heading, ordinary, phrase, _ = hook.format_results(rows, [], log_ids=False).splitlines()
+    assert heading == (
+        "[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
+        "ordinary recall uses this message and the previous exchange when available.")
+    assert ordinary.endswith(reply) and "on=" not in ordinary
+    assert 'on="hedgerow arithmetic"' in phrase
 
 
 def test_over_the_cap_the_phrase_rows_are_dropped_first(prompt_hook):
