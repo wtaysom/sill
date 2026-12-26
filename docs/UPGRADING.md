@@ -8,27 +8,87 @@ embedding model your memories were indexed with.
 
 ## Before you start
 
-Pause any beat schedule and close the connected clients, including any
-tunnel process for this instance. Run everything from your existing
-checkout:
+Close the apps connected to Sill. Leave [Sill's four Docker
+containers](../README.md#what-gets-installed) running, including the
+database and `maintenance_worker`, which does routine database cleanup.
+
+The next two steps apply only if you set these up separately.
+
+- **Scheduled sessions (beats).** Pause the [schedule](../scheduling/README.md)
+  that runs `sill-worker --mode beat`, or stop it in its terminal.
+- **ChatGPT tunnel.** If you [connected hosted ChatGPT to Sill](desktop-clients.md#hosted-chatgpt-chat-and-work-via-a-private-tunnel),
+  stop the `tunnel-client` process for Sill.
+
+In the checkout you installed from, run `git status`. For `On branch main`,
+run `git pull`. For `HEAD detached at v0.3.0`, run `git fetch --tags`
+and then `git checkout v0.3.1`.
+
+### Find your clients and projects
+
+**Clients.** Look for a `sill` entry in each file below. In its `args`,
+`--env-file` should be followed by the full path to this checkout's
+`backend/.env`. Use one `--client` option for each match.
+
+| Option | File | Where to look |
+|---|---|---|
+| `--client claude-code` | `~/.claude.json` | `sill` under `mcpServers` |
+| `--client codex` | `~/.codex/config.toml` or `$CODEX_HOME/config.toml` if set | `[mcp_servers.sill]` |
+| `--client claude-desktop` | `~/Library/Application Support/Claude/claude_desktop_config.json` | `sill` under `mcpServers` |
+
+Without any `--client` options, Sill selects the Claude Code and Codex
+commands it finds on your path, even if you haven't connected them yet.
+
+**Project hooks.** Sill keeps no list of projects. To find its hook
+files, replace `/path/to/projects` with the folder where you keep your
+projects. This lists filenames only.
 
 ```bash
-git pull
-./upgrade.sh --dry-run
-./upgrade.sh
+find /path/to/projects -type f \
+  \( -path '*/.claude/settings.local.json' -o -path '*/.codex/hooks.json' \) \
+  -exec grep -lF 'SILL_INSTANCE_ENV_FILE=' {} +
+```
+
+Check that `SILL_INSTANCE_ENV_FILE` in a hook command points to the same
+`backend/.env`. Use the directory containing `.claude` or `.codex` as
+`--hooks-for`. For example, `/projects/ferry/.claude/settings.local.json`
+means `--hooks-for /projects/ferry`. Choose one project for the upgrade
+and [check the others separately](#hooks).
+
+**Home hooks.** Look for the same commands in `~/.claude/settings.json`
+and `~/.codex/hooks.json`. Check the latter even if you set a custom
+`CODEX_HOME` (see [Hooks](#hooks)). If you have only home hooks or no
+hooks, omit `--hooks-for`. The upgrade takes no `--scope` option.
+
+### Run the upgrade
+
+This example is for both CLIs and one project. Use the options you found
+above on both runs. To undo any settings changes later, keep private
+copies of the relevant files now.
+
+```bash
+./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
+```
+
+**From v0.3.0 to v0.3.1**, expect `0 pending migrations.` There is no
+database change. If the dry run fails or that line is missing or different,
+[stop here](#if-it-stops). Otherwise, review the proposed [hook changes](#hooks)
+and run the same command without `--dry-run`.
+
+```bash
+./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
 ```
 
 ## Flags
 
 | Flag | What it does |
 |---|---|
-| `--dry-run` | Runs every check and prints the plan. Changes nothing. |
+| `--dry-run` | Checks the installation and prints the plan without applying it. |
 | `--client TARGET` | Refreshes the entry for `claude-code`, `codex` or `claude-desktop`. Repeat it for more than one. Without it, the upgrade refreshes the Claude Code and Codex CLIs it finds. |
 | `--adopt-legacy` | Replaces a bare `sill-mcp` client entry left by v0.2. |
 | `--archive-duplicates` | After the backup, archives the newer copy of each memory that repeats the same content from the same speaker. |
-| `--hooks-for PATH` | Also refreshes that project's hook commands. |
+| `--hooks-for PATH` | Checks or refreshes one project's Claude Code and Codex hooks. |
 | `--hooks-only` | With `--hooks-for`, refreshes hooks and skips the rest. |
-| `--force-hooks` | Replaces a Sill hook command that has been edited. Settings in front of the command (`env NAME=value ...`) are kept. |
+| `--force-hooks` | With `--hooks-for`, applies changes to an existing Codex file or edited Sill hooks in Claude Code. Keeps settings in front of the command (`env NAME=value ...`). |
 | `--no-verify` | Skips the extra smoke checks at the end. The upgrade still rebuilds, restarts and checks versions. |
 | `--schema-only` | Applies migrations to a database and nothing else. For test fixtures. |
 
@@ -42,8 +102,9 @@ them changes anything.
   project, and is on the data volume the settings name.
 - The migration history in the database is one this checkout can continue
   from.
-- No speaker holds the same live content twice. If one does, the check
-  lists each pair and stops; see `--archive-duplicates`.
+- If migration 010 is pending, as it is for v0.2, Sill checks for
+  duplicate memories from the same speaker. It lists each pair and
+  stops unless you pass `--archive-duplicates`.
 - The running embedding service can be identified; see
   [the embedding model](#the-embedding-model-is-identified-not-changed).
 - Whether the database container still publishes its port on every
@@ -52,7 +113,8 @@ them changes anything.
 - Each selected client entry can be updated. A bare `sill-mcp` entry stops
   the check until you add `--adopt-legacy`.
 
-It ends by printing how many migrations are pending.
+With `--hooks-for`, it also reports proposed changes to the project's
+hooks. It ends by printing how many migrations are pending.
 
 ## What the upgrade does, in order
 
@@ -64,25 +126,32 @@ It ends by printing how many migrations are pending.
 4. Records the embedding model, revision and dimension in `backend/.env`.
 5. Closes the database port if it is open, as described below.
 6. Builds the new worker image and reinstalls the package.
-7. Stops the worker and applies the pending migrations. While they run,
-   the database refuses new connections. With `--archive-duplicates`, the
+7. Stops the worker. If any migrations are pending, the database refuses
+   new connections while they run. With `--archive-duplicates`, the
    reviewed copies are archived in this step.
 8. Starts the embedding service and RabbitMQ with this version's settings,
    starts a new worker, and waits for each to be healthy.
 9. Checks the running version, updates the selected client entries,
-   refreshes hooks if you asked, and runs `./verify.sh`.
+   checks [hooks](#hooks) if requested and runs `./verify.sh --no-seed`.
 
 The last line names the version, the number of migrations applied and the
-backup file. Restart your clients, repeat the
+backup file. Restart your clients and any tunnel you closed, repeat the
 [memory check](../README.md#your-first-memory), then resume any schedule.
 
 ## If it stops
 
-Every stop prints what it found and, once a backup exists, the path of the
-backup.
+**Dry run from v0.3.0 to v0.3.1.** Leave `--dry-run` on. Fix any error
+it reports. If the count is missing or nonzero, check that you're in the
+right checkout. Look for `Read-only preflight for` in the output and
+check that it names your v0.3.0 database container (`sill_db` by default).
+Repeat the dry run. Proceed only when it succeeds and prints
+`0 pending migrations.`
 
-- **Before the backup.** Nothing has changed. Fix what the message names
-  and run it again.
+**During the upgrade.** Keep the error message and the backup path if
+the script printed one.
+
+- **Before the backup.** The script may have created an empty
+  `backend/.env`. Fix what the message names and run the dry run again.
 - **During migrations.** The upgrade stops if other clients are still
   connected. Read the last successful migration and the backup path in the
   output. If it reports that connections are still refused, run the
@@ -91,9 +160,35 @@ backup.
   reported failure and retry.
 - **While closing the database port.** See that section below.
 
-A backup can be restored into an empty database after you have confirmed
-the target and kept the original data. [Restoring a backup](RESTORE.md)
-has the steps.
+### Returning to v0.3.0
+
+If the upgrade or the [memory check](../README.md#your-first-memory)
+fails, close any clients and tunnel you reopened and keep scheduled
+sessions paused. There is no automatic rollback.
+
+**To go back to the old software**, keep a copy of these steps before
+switching versions. The two releases use the same database schema. If
+the database is healthy and the upgrade reported zero pending migrations,
+you can keep it and any memories added since the backup.
+
+1. In the same checkout, run `git checkout v0.3.0`. This switches the
+   hook scripts back. It doesn't reinstall the package or replace the
+   running worker.
+2. Run that tag's `./upgrade.sh --dry-run` with the same `--client`
+   options. Leave off `--hooks-for` so the old script leaves your hook
+   settings alone. Stop if the dry run fails or doesn't say
+   `0 pending migrations.` Otherwise, repeat without `--dry-run` to
+   reinstall the package and rebuild the worker from v0.3.0.
+3. Check for `Upgrade complete: version 0.3.0`. Undo any unwanted
+   settings edits from your copies, restart your clients and any tunnel,
+   and repeat the memory check before resuming scheduled sessions.
+
+**If you need to recover data**, `backups/preupgrade-*.sql.gz` contains
+a compressed SQL copy of the database as it was before that run. It
+doesn't include the software, `backend/.env` or client and hook settings.
+Keep the original database and the archive from the first run. Follow
+[Restoring a backup](RESTORE.md) to restore and check the copy in a
+new, isolated database. Never load it over the live database.
 
 ## Coming from v0.2
 
@@ -246,6 +341,27 @@ own; see [embedding profiles](EMBEDDING-PROFILES.md).
 
 ## Hooks
 
-`./upgrade.sh --hooks-for /path/to/project` refreshes one project's hook
-commands, and `--hooks-only` does that alone. The
-[README](../README.md#hooks-for-claude-code-and-codex) has the details.
+The hooks installed by v0.3.0 run scripts in this checkout. They pick up
+the new code even if their commands stay the same.
+
+- **Project hooks.** `--hooks-for` checks both clients' hook files, even
+  if you selected just one MCP client. The dry run prints the file path.
+  `already up to date` means no change. `DRY: would refresh` means the
+  upgrade will write the file. `Leaving … untouched` means the upgrade
+  will skip that file unless you add `--force-hooks`.
+
+  This last case covers changes to an existing Codex file or to edited
+  Claude Code hooks. The report names the scripts but hides the values.
+  Check the command in the file before accepting a change. A refresh
+  can replace the path to `backend/.env` (`SILL_INSTANCE_ENV_FILE`),
+  change which Python runs the hook or remove arguments after the script
+  name. To accept the changes, run
+  `./upgrade.sh --hooks-for /path/to/project --hooks-only --force-hooks`.
+  For other projects, [refresh one at a time](../README.md#hooks-for-claude-code-and-codex).
+- **Home hooks.** `--scope home` is an installer option. The upgrade
+  leaves home hook files alone. If v0.3.0 put Sill hooks in
+  `~/.codex/hooks.json` while you used a different `CODEX_HOME`, move the
+  Sill entries into `$CODEX_HOME/hooks.json` by hand. Preserve other hooks
+  in both files.
+
+In Codex CLI, review and approve changed commands with `/hooks`.
