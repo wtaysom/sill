@@ -436,7 +436,7 @@ def test_the_hook_looks_a_name_up_and_says_which_name_brought_the_memory(prompt_
     assert 'on="Ambrose Fenn"' in printed
     assert printed.splitlines()[0] == (
         "[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
-        "ordinary recall uses this message and the previous exchange when available.")
+        "ordinary recall uses this message.")
     names = lookups(asked)
     assert names and all("ILIKE" not in sql for sql, _ in names)
     # Each lookup has its own short wait inside the one retrieval window.

@@ -193,7 +193,7 @@ jobs:
         with:
           python-version: "3.12"
       # The path a person on v0.3.0 takes: the README's install at the tag,
-      # forty memories stored through the MCP server, then this commit checked
+      # invented memories stored through the MCP server, then this commit checked
       # out in the same directory and ./upgrade.sh. Nothing upgraded a v0.3.0
       # store before this job did. Then the installed prompt hook is run on
       # that store as Claude Code and Codex start it. Each payload must show

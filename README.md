@@ -241,12 +241,15 @@ session · 7h 14m since the previous typed message.`
 
 Your summary shows relative ages. The assistant sees the local date
 Sill stored each memory (`stored=2026-12-26`), when available.
-`on="..."` marks a name or quoted phrase lookup, or quotes the part of
-a long message that prompted recall. The parts share a limit, so a
-missing topic can still be worth looking up. Unmarked rows come from
-ordinary recall. It uses your message and, when the hook can read it,
-the previous exchange. This also applies if the parts of a long
-message find nothing and the hook tries ordinary recall.
+`on="..."` quotes the part of a long message, name or phrase that
+prompted recall. When the hook searches for several names together,
+it labels each row with the names found in that memory. The parts
+share a limit, so a missing topic can still be worth looking up.
+
+Ordinary recall uses your message. In Claude Code it can also use
+the previous exchange. The heading says when it did. This applies
+to unmarked rows even when the hook tried a long message part by
+part first and found nothing.
 
 You choose where they apply:
 

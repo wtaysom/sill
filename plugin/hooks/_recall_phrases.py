@@ -147,7 +147,8 @@ def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = 
     Each phrase is looked up alone with `words(phrase, context=sentence)`: in
     production recall_core.word_rows with `literal`, bound to the hook's
     retrieval deadline. The gate is the one in this module's docstring. Each row
-    carries `name`: the phrase. A lookup that raises or answers junk brings
+    carries `name` (the phrase) and `phrase_context` (its sentence).
+    A lookup that raises or answers junk brings
     nothing for its phrase and costs the others nothing.
     """
     if not callable(words):
@@ -166,7 +167,7 @@ def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = 
         found = list(pool.map(look, looks))
     seen = {mid for mid in shown if isinstance(mid, str)}
     out: list[dict] = []
-    for (phrase, _), rows in zip(looks, found):
+    for (phrase, sentence), rows in zip(looks, found):
         if not rows or rows[0]["matches"] > QUOTED_KEY:
             continue
         for row in rows[:2 if rows[0]["matches"] <= 2 else 1]:
@@ -176,5 +177,5 @@ def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = 
                 labels.setdefault(row["id"], []).append(phrase)
             if row["id"] not in seen:
                 seen.add(row["id"])
-                out.append(dict(row, name=phrase))
+                out.append(dict(row, name=phrase, phrase_context=sentence))
     return out[:limit]

@@ -454,6 +454,23 @@ def test_a_names_passage_is_asked_of_full_text_only_and_counts_only_where_the_wo
     assert ("fast", "Marguerite Tobias Hereford") not in calls
 
 
+def test_a_names_passage_labels_only_the_names_in_the_memory(prompt_hook, monkeypatch):
+    hook = prompt_hook.head()
+    hook.input_data = {}
+    names = "Marguerite Tobias Hereford"
+    note = "Tobias sent the receipt to Marguerite. The nursery was in Herefordshire."
+
+    def fetch(fn, query, *args, **kwargs):
+        return [dict(ROW, source="fts", content="A preview.")] if query == names else []
+
+    monkeypatch.setattr(core, "recall_rows", fetch)
+    monkeypatch.setattr(core, "full_contents", lambda *args, **kwargs: {ROW["id"]: note})
+    rows = hook.query_memories_vector(NAMED * 10)
+    heading, line, _ = hook.format_results(rows, [], log_ids=False).splitlines()
+    assert "on= quotes the part, name or phrase" in heading
+    assert line.endswith(f'on="Marguerite" on="Tobias"] {note}') and 'on="Hereford' not in line
+
+
 # --- the hook: routing, what is printed, what is kept ---------------------------------------
 
 PASSAGE_ROW = dict(ROW, passage=1, passage_text='You said the "ledgers" were burned — They were sold to a dealer '
@@ -544,7 +561,7 @@ def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_h
     monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "3")
     out = prompt_hook.head().format_results([dict(PASSAGE_ROW)], [])
     assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] The parts of this long message share up to 3 rows. "
-                                   "on= quotes the part each row was recalled for. Parts without rows may still have memories.")
+                                   "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
     hint = PASSAGE_ROW["passage_text"].replace('"', "'")[:60]      # one line: sixty characters, quotes made safe
     assert hint == "You said the 'ledgers' were burned — They were sold to a dea"
     assert f' on="{hint}…"]' in out
@@ -573,6 +590,18 @@ def test_a_limit_of_one_is_one_row(prompt_hook, monkeypatch):
 def test_word_endings_do_not_hide_the_matching_sentence(prompt_hook, sentence, content):
     row = dict(ROW, passage_text="How many bells are there? " + sentence, content=content)
     assert f'on="{sentence}"' in prompt_hook.head().format_results([row], [], log_ids=False)
+
+
+def test_hint_word_pairs_keep_short_roots_and_match_common_endings(prompt_hook):
+    words = prompt_hook.head()._hint_words
+    for pair in ("day days", "key keys", "ask asked", "invoice invoices", "service serviced",
+                 "service servicing", "agree agreed", "agree agreeing", "pie pies", "pass passed",
+                 "ring rings", "bed beds", "memory memories", "name named", "drop dropped",
+                 "drop dropping", "evening evenings", "meeting meetings"):
+        a, b = pair.split()
+        assert words(a) and words(a) == words(b), pair
+    for word in ("gas", "bus", "mass", "glass", "ring", "seed"):
+        assert words(word) == {word}
 
 
 @pytest.mark.parametrize("where", ["memory", "sentence"])
@@ -604,10 +633,18 @@ def test_no_shared_content_words_leaves_the_opening_as_the_hint(prompt_hook):
     assert f'on="{part}"]' in out
 
 
-def test_ordinary_recall_names_both_inputs_even_without_a_lookup(prompt_hook):
-    out = prompt_hook.head().format_results([dict(ROW)], [])
-    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] Ordinary recall uses this message and the previous "
-                                   "exchange when available.")
+@pytest.mark.parametrize("previous", ["", "The crossing leaves at noon."])
+def test_ordinary_heading_names_only_the_inputs_used(prompt_hook, monkeypatch, previous):
+    hook = prompt_hook.head()
+    hook.input_data = {}
+    asked = []
+    monkeypatch.setattr(core, "previous_turn", lambda _: previous)
+    monkeypatch.setattr(core, "fused_recall", lambda text, prev, **kw: asked.append(prev) or [dict(ROW)])
+    rows = hook.query_memories_vector("When does the ferry sail?")
+    assert asked == [previous]
+    out = hook.format_results(rows, [])
+    suffix = " and the previous exchange" if previous else ""
+    assert out.splitlines()[0] == f"[SPONTANEOUS RECALL] Ordinary recall uses this message{suffix}."
     assert "on=" not in out
 
 

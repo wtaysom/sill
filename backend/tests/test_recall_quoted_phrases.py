@@ -401,6 +401,34 @@ def test_restoring_an_ordinary_preview_keeps_its_phrase_label(prompt_hook, monke
 FILLER = "The vestry reviewed the pattern books. " * 20
 
 
+@pytest.mark.parametrize("passage", [None, "How many bolts of linen did we buy?"])
+def test_a_title_in_the_opening_keeps_the_ordinary_answer_window(prompt_hook, passage):
+    hook = prompt_hook.head()
+    note = 'Note titled "Hedgerow Arithmetic". ' + FILLER + "We bought 17 bolts of linen."
+    keywords = ["pattern"] if passage else ["hedgerow", "arithmetic", "bolts", "linen"]
+    ordinary = core.focus_snippet(note, core.extract_keywords(passage) if passage else keywords)
+    assert "17 bolts" in ordinary
+    assert hook._memory_snippet(note, keywords, None, ["hedgerow arithmetic"], passage) == ordinary
+
+
+def test_words_already_visible_apart_do_not_move_the_excerpt_to_an_intact_phrase(prompt_hook):
+    note = "Arithmetic for the hedgerow. " + FILLER + "We bought 17 bolts." + FILLER + "Hedgerow arithmetic."
+    ordinary = core.focus_snippet(note, ["bolts"])
+    assert prompt_hook.head()._memory_snippet(note, ["bolts"], None, ["hedgerow arithmetic"], None) == ordinary
+
+
+@pytest.mark.parametrize("passage", [None, "What dye was used for the linen bolts?"])
+def test_making_room_for_a_late_phrase_keeps_the_richer_keyword_window(prompt_hook, passage):
+    hook = prompt_hook.head()
+    note = FILLER + "Blue dye." + FILLER + "We bought 17 bolts of linen." + FILLER + "Hedgerow Arithmetic."
+    keywords = ["pattern"] if passage else ["dye", "bolts", "linen"]
+    ordinary = core.focus_snippet(note, core.extract_keywords(passage) if passage else keywords)
+    assert "Blue dye" in ordinary and "17 bolts" in ordinary and "Hedgerow" not in ordinary
+    snippet = hook._memory_snippet(note, keywords, None, ["hedgerow arithmetic"], passage)
+    assert ordinary.split(" … ")[-1] in snippet and snippet.endswith("Hedgerow Arithmetic.")
+    assert len(snippet) <= 406
+
+
 @pytest.mark.parametrize("long_message", [False, True])
 def test_a_phrase_label_on_an_existing_row_shows_the_phrase_in_the_excerpt(prompt_hook, monkeypatch, long_message):
     hook, _ = wired(prompt_hook, monkeypatch, own=(ROW, HELD))
@@ -493,10 +521,13 @@ def test_a_fault_in_the_phrase_module_itself_is_not_a_store_failure(prompt_hook,
     hook, _ = wired(prompt_hook, monkeypatch)
 
     def fault(*args, **kwargs):
+        kwargs["labels"][ROW["id"]] = ["unfinished phrase"]
         raise core.RecallUnavailable("raised by mistake, outside any lookup")
 
     hook.recall_phrases = types.SimpleNamespace(quoted_rows=fault)
-    assert [row["id"] for row in hook.query_memories_vector(MESSAGE)] == [ROW["id"]]
+    rows = hook.query_memories_vector(MESSAGE)
+    assert [row["id"] for row in rows] == [ROW["id"]]
+    assert "phrases" not in rows[0]
     log = (prompt_hook.log_dir / LOG).read_text()
     assert "Quoted-phrase lookup error: RecallUnavailable" in log and "Recall store unavailable" not in log
 
@@ -623,9 +654,28 @@ def test_in_a_long_message_the_phrase_rows_follow_the_passage_rows(prompt_hook, 
     printed = hook.format_results(rows, [], log_ids=False)
     assert printed.splitlines()[0] == (
         "[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows, plus 1 phrase match. "
-        "on= quotes the part or phrase each row was recalled for. Parts without rows may still have memories.")
+        "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
     assert 'on="Why did the harbour board stop paying for the ledgers?"' in printed
     assert 'on="hedgerow arithmetic"' in printed
+
+
+def test_a_long_messages_extra_phrase_row_uses_the_question_around_the_phrase(prompt_hook, monkeypatch):
+    hook, _ = wired(prompt_hook, monkeypatch)
+    hook._passage_rows = lambda *_: [dict(PASSAGE_ROW)]
+    note = "Hedgerow arithmetic. " + FILLER + "The answer was 17 bolts of linen."
+    monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
+    message = FILLER * 3 + 'How many bolts did we allow in "hedgerow arithmetic"?'
+    rows = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert rows[-1]["id"] == HELD["id"] and "17 bolts" in rows[-1]["content"]
+
+
+def test_an_added_note_keeps_its_excerpt_when_it_already_shows_the_question_words(prompt_hook, monkeypatch):
+    hook, _ = wired(prompt_hook, monkeypatch, own=())
+    note = "Hedgerow arithmetic. We bought 17 bolts of linen. " + FILLER + "The bolts were damaged."
+    monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
+    message = 'How many bolts did we buy in "hedgerow arithmetic"?'
+    row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert row["content"] == core.focus_snippet(note, ["hedgerow arithmetic"])
 
 
 def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(prompt_hook, monkeypatch):
@@ -637,7 +687,7 @@ def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(promp
     assert 'on="Which note did the clerk write?" on="hedgerow arithmetic"' in printed
     assert printed.splitlines()[0] == (
         "[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
-        "on= quotes the part or phrase each row was recalled for. Parts without rows may still have memories.")
+        "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
 
 
 @pytest.mark.parametrize("prompt", [MESSAGE, LONG], ids=["short", "long-with-no-passage-hits"])
@@ -659,7 +709,7 @@ def test_an_unmarked_row_can_come_from_the_previous_exchange(prompt_hook, monkey
     heading, ordinary, phrase, _ = hook.format_results(rows, [], log_ids=False).splitlines()
     assert heading == (
         "[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
-        "ordinary recall uses this message and the previous exchange when available.")
+        "ordinary recall uses this message and the previous exchange.")
     assert ordinary.endswith(reply) and "on=" not in ordinary
     assert 'on="hedgerow arithmetic"' in phrase
 

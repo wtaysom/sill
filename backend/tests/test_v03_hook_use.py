@@ -5,10 +5,12 @@ of one message, v03_hook_use.judge_twin checks that a lookup added a memory
 or marked a phrase match. These tests check the controls, the failure cases
 and the invented messages against the hook's own rules for names and phrases.
 """
+from datetime import datetime, timezone
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -51,7 +53,7 @@ def test_the_messages_cover_the_ordinary_cases_the_job_names():
     assert list(TWINS) == ["name-in-passing", "name-in-passing-limit-2", "name-in-a-short-question",
                            "two-people-one-surname", "title-in-passing", "title-in-passing-limit-2",
                            "quoted-title", "paste-then-request"]
-    assert list(SINGLES) == ["long-message", "two-keywords-name", "two-keywords-phrase"]
+    assert list(SINGLES) == ["long-message", "two-keywords-name", "two-keywords-phrase", "long-note"]
     assert {case["kind"] for case in TWINS.values()} == {"name", "phrase"}
 
 
@@ -201,12 +203,11 @@ def test_the_prompt_command_is_the_one_the_installer_wrote():
 
 # --- reading what the hook printed -------------------------------------------------------------
 
-ORDINARY_HEADING = ("[SPONTANEOUS RECALL] Ordinary recall uses this message and the previous exchange "
-                    "when available.")
+ORDINARY_HEADING = "[SPONTANEOUS RECALL] Ordinary recall uses this message and the previous exchange."
 LOOKUP_HEADING = ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
-                  "ordinary recall uses this message and the previous exchange when available.")
+                  "ordinary recall uses this message and the previous exchange.")
 LONG_HEADING = ("[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
-                "on= quotes the part each row was recalled for. Parts without rows may still have memories.")
+                "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
 
 
 def line(n, memory_id, text, label=None, extra=""):
@@ -225,9 +226,17 @@ def context(*memories, heading=None):
 
 def raw(text=HEADER, **changes):
     """A run as run_hook records it before it is read."""
-    stdout = json.dumps({"systemMessage": TERMINAL,
+    summary = [TERMINAL]
+    for memory in use.memories_in(text):
+        if len(summary) == 1:
+            summary.append("[sill] Recalled:")
+        sentence = re.split(r"[.!?]", memory["content"], 1)[0].strip()
+        if len(sentence) > 100:
+            sentence = sentence[:97] + "..."
+        summary.append("  sema (today) " + sentence)
+    stdout = json.dumps({"systemMessage": "\n".join(summary),
                          "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}})
-    return dict(dict(command="hook", payload={"prompt": "p"}, seconds=2.5, exit_code=0, timed_out=False,
+    return dict(dict(command="hook", shape="claude", payload={"prompt": "p"}, seconds=2.5, exit_code=0, timed_out=False,
                      stdout=stdout, stderr="", log="2026-12-26 10:00:00 | Found 3 memories\n",
                      transcript_sha256="same", transcript_sha256_after="same"), **changes)
 
@@ -242,11 +251,11 @@ def test_memory_lines_are_read_with_their_labels():
                    ("cccccccc", 'Note titled "Winter coal reckoning": 38 bags.', "winter coal reckoning",
                     " production={'made': [{'who': 'Hester'}]}"))
     assert use.memories_in(text) == [
-        {"id": "aaaaaaaa", "imp": "0.6", "stored": "2026-12-26", "on": [],
+        {"id": "aaaaaaaa", "type": "semantic", "imp": "0.6", "stored": "2026-12-26", "on": [],
          "content": "Edith Marrable keeps the flower rota."},
-        {"id": "bbbbbbbb", "imp": "0.6", "stored": "2026-12-26", "on": ["Ignatius Bream"],
+        {"id": "bbbbbbbb", "type": "semantic", "imp": "0.6", "stored": "2026-12-26", "on": ["Ignatius Bream"],
          "content": "Ignatius Bream is the organist."},
-        {"id": "cccccccc", "imp": "0.6", "stored": "2026-12-26", "on": ["winter coal reckoning"],
+        {"id": "cccccccc", "type": "semantic", "imp": "0.6", "stored": "2026-12-26", "on": ["winter coal reckoning"],
          "content": 'Note titled "Winter coal reckoning": 38 bags.'}]
     assert use.memories_in(HEADER) == [] and use.memories_in(None) == []
 
@@ -254,7 +263,7 @@ def test_memory_lines_are_read_with_their_labels():
 def test_a_good_run_is_read_whole():
     run = good(("aaaaaaaa", "Edith Marrable keeps the flower rota."))
     assert run["ok"] and run["failures"] == []
-    assert run["additional_context"].startswith(HEADER) and run["system_message"] == TERMINAL
+    assert run["additional_context"].startswith(HEADER) and run["system_message"].startswith(TERMINAL + "\n[sill] Recalled:")
     assert [memory["id"] for memory in run["memories"]] == ["aaaaaaaa"] and run["context_chars"] > 100
 
 
@@ -345,7 +354,7 @@ def test_the_reader_agrees_with_the_hooks_own_printer(prompt_hook):
         ("aaaaaaaa", [], "Edith Marrable keeps the flower rota."),
         ("bbbbbbbb", ["Ignatius Bream", "the organist"], "Ignatius Bream is the organist.")]
     assert all(m["imp"] == "0.6" for m in use.memories_in(printed))
-    assert LOOKUP_HEADING in printed
+    assert LOOKUP_HEADING.replace(" and the previous exchange", "") in printed
 
 
 def test_the_treasurers_rows_point_past_the_bells_in_the_same_passage(prompt_hook):
@@ -372,18 +381,21 @@ def test_the_hook_reads_each_payload_and_its_frozen_transcript(prompt_hook, monk
         monkeypatch.setenv(name, value)
     asked = []
 
-    def recall(prompt, keywords=None):
-        asked.append(prompt)
-        return [stored("aaaaaaaa", "Edith Marrable keeps the flower rota."),
+    def recall(prompt, previous, **kwargs):
+        asked.append((prompt, previous))
+        rows = [stored("aaaaaaaa", "Edith Marrable keeps the flower rota."),
                 stored("bbbbbbbb", "Ignatius Bream is the organist.", name="Ignatius Bream")]
+        for row in rows:
+            row["created_at"] = datetime.now(timezone.utc).isoformat()
+        return rows
 
     def run(message):
         module = prompt_hook.head()
-        module.query_memories_vector = recall
+        monkeypatch.setattr(core, "fused_recall", recall)
         module.track_session_time = lambda *args, **kwargs: None
         module.record_shown = lambda sid, rows, source, emit=None: emit(rows)
         out = prompt_hook.run(module, use.payload_for(shape, history["session"], transcript, tmp_path, message))
-        return use.read_output(raw(stdout=json.dumps(out)))
+        return use.read_output(raw(stdout=json.dumps(out), shape=shape))
 
     named = run(TWINS["name-in-passing"]["message"])
     assert named["ok"], named["failures"]
@@ -392,7 +404,8 @@ def test_the_hook_reads_each_payload_and_its_frozen_transcript(prompt_hook, monk
     assert use.evidence_error(named, {"aaaaaaaa": "Edith Marrable keeps the flower rota.",
                                       "bbbbbbbb": "Ignatius Bream is the organist."}.get) is None
     assert [(m["id"], m["on"]) for m in named["memories"]] == [("aaaaaaaa", []), ("bbbbbbbb", ["Ignatius Bream"])]
-    assert asked == [TWINS["name-in-passing"]["message"]]
+    assert asked == [(TWINS["name-in-passing"]["message"], core.previous_turn(str(transcript)))]
+    assert ("and the previous exchange" in named["additional_context"]) == (shape == "claude")
     for case in (SINGLES["two-keywords-name"], SINGLES["two-keywords-phrase"]):
         assert use.judge_single(case, run(case["message"]), STORE.get) == ("PASS", "the [TIME] line alone")
     assert len(asked) == 1, "a two-keyword question reached recall"
@@ -417,6 +430,10 @@ NAME, PHRASE = TWINS["name-in-passing"], TWINS["title-in-passing"]
 STORE.update((mid, text) for mid, text, _ in TREASURER)
 BREAM = ("b0000001", STORE["b0000001"], "Ignatius Bream")
 COAL = ("c0000001", STORE["c0000001"], "winter coal reckoning")
+NOTE_CASE = SINGLES["long-note"]
+NOTE = next(m["content"] for m in MEMORIES if m["k"] == "s01")
+STORE["50000001"] = NOTE
+LONG_NOTE = ("50000001", core.focus_snippet(NOTE, core.extract_keywords(NOTE_CASE["message"])), NOTE_CASE["title"])
 
 
 def runs_for(case, on1, off, on2):
@@ -440,6 +457,35 @@ def test_each_upgraded_row_needs_a_calendar_date_even_in_controls(which, replace
     assert result == "FAIL" and which in why and "stored=" in why
 
 
+@pytest.mark.parametrize("day, passes", [(24, False), (25, True), (26, True), (27, True), (28, False)])
+def test_the_storage_date_is_within_a_day_of_the_run_not_the_grading_day(day, passes):
+    on = good(*ROTA, BREAM)
+    text = context(*ROTA).replace("stored=2026-12-26", f"stored=2026-12-{day}", 1)
+    result, why = judge(NAME, on, use.read_output(raw(text)), on)
+    assert result == (use.BROUGHT_IN if passes else "FAIL")
+    if not passes:
+        assert "stored=" in why
+
+
+@pytest.mark.parametrize("change", ["no rows", "missing", "extra", "score", "wrong type", "wrong text", "no age"])
+def test_each_shown_memory_needs_its_own_scoreless_terminal_row(change):
+    on, off = good(*ROTA, BREAM), good(*ROTA)
+    lines = off["system_message"].splitlines()
+    assert lines[2] == "  sema (today) Edith Marrable keeps the flower rota"
+    if change == "no rows":
+        lines = lines[:1]
+    elif change == "missing":
+        lines.pop()
+    elif change == "extra":
+        lines.append(lines[-1])
+    else:
+        old, new = {"score": ("(today)", "(0.0147, today)"), "wrong type": ("sema", "epis"),
+                    "wrong text": ("Edith", "Orla"), "no age": (" (today)", "")}[change]
+        lines[2] = lines[2].replace(old, new)
+    result, why = judge(NAME, on, dict(off, system_message="\n".join(lines)), on)
+    assert result == "FAIL" and "summary" in why
+
+
 @pytest.mark.parametrize("display, line, said", [
     ("additionalContext", HEADER + " score=unknown", "score"),
     ("systemMessage", TERMINAL + " score=unknown", "score"),
@@ -461,11 +507,18 @@ def test_even_a_time_only_run_checks_both_displays(display, line, said):
 
 
 @pytest.mark.parametrize("which", use.LOOKUP_RUNS)
-def test_the_heading_explains_the_previous_exchange_with_or_without_labels(which):
-    on = good(*ROTA, COAL)
-    runs = runs_for(PHRASE, on, good(*ROTA), on)
-    text = runs[which]["additional_context"].replace(" and the previous exchange when available", "")
-    runs[which] = use.read_output(raw(text))
+@pytest.mark.parametrize("shape", use.SHAPES)
+def test_the_heading_explains_the_inputs_with_or_without_labels(which, shape):
+    def sample(*rows):
+        text = context(*rows)
+        if shape == "codex":
+            text = text.replace(" and the previous exchange", "")
+        return use.read_output(raw(text, shape=shape))
+
+    on = sample(*ROTA, COAL)
+    runs = runs_for(PHRASE, on, sample(*ROTA), on)
+    assert use.judge_twin(PHRASE, runs, STORE.get)[0] == use.BROUGHT_IN
+    runs[which] = dict(runs[which], shape="claude" if shape == "codex" else "codex")
     result, why = use.judge_twin(PHRASE, runs, STORE.get)
     assert result == "FAIL" and which in why and "heading" in why
 
@@ -733,6 +786,34 @@ def test_two_keywords_must_get_the_time_line_alone():
     assert use.judge_single(case, use.read_output(raw(stdout="")), STORE.get)[0] == "FAIL"
 
 
+@pytest.mark.parametrize("already_shown", [True, False])
+def test_the_hook_excerpts_the_long_note_for_its_title_and_answer(prompt_hook, monkeypatch, already_shown):
+    hook = prompt_hook.head()
+    hook.input_data = {}
+    title = NOTE_CASE["title"]
+    assert holders(title) == {"s01"} and NOTE.index(NOTE_CASE["answer"]) > 400
+    row = stored("aaaaaaaa", NOTE[:500], matches=1)
+    monkeypatch.setattr(core, "fused_recall", lambda *a, **k: [row] if already_shown else [])
+    monkeypatch.setattr(core, "word_rows", lambda *a, **k: [row])
+    monkeypatch.setattr(core, "full_contents", lambda *a, **k: {row["id"]: NOTE})
+    message = NOTE_CASE["message"]
+    assert core.extract_rare_names(message) == []
+    rows = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    printed = HEADER + "\n\n" + hook.format_results(rows, [], log_ids=False)
+    run = use.read_output(raw(printed, shape="codex"))
+    assert run["memories"][0]["content"] == LONG_NOTE[1]
+    assert use.judge_single(NOTE_CASE, run, {"aaaaaaaa": NOTE}.get)[0] == "PASS"
+
+
+@pytest.mark.parametrize("missing", ["note", "label", "title", "answer", "excerpt"])
+def test_the_long_note_needs_its_label_title_and_answer_in_one_excerpt(missing):
+    mid, excerpt, title = LONG_NOTE
+    assert use.judge_single(NOTE_CASE, good(LONG_NOTE), STORE.get)[0] == "PASS"
+    row = {"note": ROTA[0], "label": (mid, excerpt), "title": (mid, NOTE[-150:], title),
+           "answer": (mid, NOTE[:260], title), "excerpt": (mid, NOTE, title)}[missing]
+    assert use.judge_single(NOTE_CASE, good(row), STORE.get)[0] == "FAIL"
+
+
 def test_a_long_message_must_be_recalled_for_passage_by_passage():
     case = SINGLES["long-message"]
     heading = LONG_HEADING
@@ -751,7 +832,7 @@ def test_a_long_message_must_be_recalled_for_passage_by_passage():
 
 
 @pytest.mark.parametrize("missing", ["up to 5 rows", "The parts of this long message share ",
-                                    "on= quotes the part each row was recalled for.",
+                                    "on= quotes the part, name or phrase for each row.",
                                     "Parts without rows may still have memories."])
 def test_long_heading_must_explain_how_the_parts_share_the_actual_limit(missing):
     heading = LONG_HEADING.replace(missing, "up to 50 rows" if missing == "up to 5 rows" else "")
@@ -766,10 +847,23 @@ def test_each_treasurer_row_shown_must_point_past_the_bells(index):
         return use.judge_single(SINGLES["long-message"], run, STORE.get)[0]
 
     assert grade(TREASURER[index]) == "PASS"
-    assert grade((*ROTA[0], "Fifth, the flowers.")) == "FAIL"
+    assert grade((*ROTA[0], "Fifth, the flowers.")) == "PASS"
+    assert grade((*TREASURER[index][:2], "I need both for the treasurer's sheet.")) == "PASS"
     rows = TREASURER.copy()
     rows[index] = (*rows[index][:2], "What notice does he need, what does a band cost the couple, …")
     assert grade(*rows) == "FAIL"
+
+
+@pytest.mark.parametrize("label, passes", [
+    ("Fifth, the flowers.", True), ("Edith Marrable asked me whether a new volunteer can be added…", True),
+    ("Marrable", True), ("Sorrel", False), ("Thursday Pettifer Monday Sorrel Marrable", False),
+    ("A sentence about the flower rota.", False), ("…", False),
+])
+def test_every_label_on_a_long_row_must_come_from_the_message(label, passes):
+    row = (*ROTA[0], label, ' on="Fifth, the flowers."')
+    run = use.read_output(raw(context(*TREASURER, row, heading=LONG_HEADING)))
+    result, _ = use.judge_single(SINGLES["long-message"], run, STORE.get)
+    assert result == ("PASS" if passes else "FAIL")
 
 
 # --- the job's verdict ---------------------------------------------------------------------------
@@ -821,6 +915,8 @@ class Canned(use.Hooks):
     def run(self, case, shape, run, message, settings):
         self.calls.append((case, shape, run, dict(settings)))
         record = self.answers(case, shape, run, settings)
+        if shape == "codex" and record["ok"]:
+            record["additional_context"] = record["additional_context"].replace(" and the previous exchange", "")
         record.update(state="upgraded", case=case, shape=shape, run=run, settings=settings)
         self.rows.append(record)
         return record
@@ -831,6 +927,8 @@ def test_every_case_runs_with_both_switches_together_and_separately_under_both_p
         if case in SINGLES:
             if SINGLES[case]["expect"] == "header-only":
                 return use.read_output(raw())
+            if SINGLES[case]["expect"] == "excerpt":
+                return good(LONG_NOTE)
             return use.read_output(raw(context(*TREASURER, heading=LONG_HEADING)))
         if case == "name-in-passing" and settings.get("SILL_RECALL_NAME_LOOKUPS") != "0":
             return good(*ROTA[:4], BREAM)
@@ -840,7 +938,7 @@ def test_every_case_runs_with_both_switches_together_and_separately_under_both_p
 
     hooks = Canned(answers)
     ok, lines, report = use.use(hooks, MESSAGES, STORE.get)
-    assert ok and report["passed"] and report["runs"] == len(hooks.calls) == 2 * (8 * 5 + 3)
+    assert ok and report["passed"] and report["runs"] == len(hooks.calls) == 2 * (8 * 5 + 4)
     for shape in use.SHAPES:
         for case in MESSAGES["twins"]:
             runs = [(run, settings) for name, s, run, settings in hooks.calls if (name, s) == (case["case"], shape)]

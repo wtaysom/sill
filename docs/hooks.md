@@ -205,9 +205,10 @@ message and its keywords. When it can read the previous exchange, it
 also searches with the end of the assistant's last reply and the
 message you sent before that reply. A memory can therefore turn up
 for a topic you didn't mention this time. The hook can read that
-exchange from a Claude Code transcript. It doesn't yet read it from
-the Codex transcript format, even though the clock can count messages
-in both.
+exchange from a Claude Code transcript. The heading mentions the
+previous exchange only when the hook used it. On the first message
+and in Codex, ordinary recall uses just this message. The clock can
+count messages in both transcript formats.
 
 **Long messages.** A typed prompt over 2,000 characters is recalled
 for passage by passage (`plugin/hooks/_recall_passages.py`). Earlier
@@ -245,18 +246,19 @@ heading gives the limit across passages (`SILL_RECALL_MAX_MEMORIES`,
 five by default). Quoted phrases can add more rows. A passage with
 no row here may still have memories in the store.
 
-For each passage result, `on="..."` quotes up to 60 characters from the
-passage. The hook looks for the sentence that shares the most distinct
-keywords with the displayed memory. It treats some English word forms
-alike, such as “invoice” and “invoices”. Ties go to the earliest
-sentence. If no keywords match or the choice fails, the label shows
-the opening of the passage. The search still uses the passage, which
-can span more than one topic.
+For a list of names, each matching name in the memory gets its own
+`on="..."` label. For other passages, `on="..."` quotes up to 60
+characters from the passage. The hook looks for the sentence that
+shares the most distinct keywords with the displayed memory. It treats
+some English word forms alike, such as “invoice” and “invoices”.
+Ties go to the earliest sentence. If no keywords match or the choice
+fails, the label shows the opening of the passage. The search still
+uses the passage, which can span more than one topic.
 
 `SILL_RECALL_MIN_SIMILARITY` applies as it does to a short prompt. If the
 passages find nothing and time remains, the hook tries ordinary recall
-with the message's opening, its keywords and the previous exchange
-when available.
+with the message's opening and its keywords. In Claude Code this
+second search can also use the previous exchange.
 
 A long prompt nobody typed, such as a task notification or a workflow
 report, still gets the header alone. The optional conversation search
@@ -363,14 +365,19 @@ append across all phrases. If the output is too long, it removes these
 additions first.
 
 **Reading the results.** The assistant sees `on="..."` for a name or
-phrase lookup, even when ordinary recall also found the memory. A row
-without a label came from ordinary recall and may relate to the
-previous exchange. A phrase can appear alongside another label,
-including a passage from a long message. Each label shows
-up to 60 characters. For a long memory, the excerpt shows the phrase
-or its individual words where present. If the row also has a name
-label, the hook keeps the excerpt for the name. Check the memory
-itself to see whether it answers the question.
+phrase lookup, even when ordinary recall also found the memory. In an
+ordinary recall block, an unmarked row may relate to the previous
+exchange if the heading mentions it. A phrase can appear alongside
+another label, including a passage from a long message. Each label
+shows up to 60 characters.
+
+For long memories, the hook keeps the ordinary excerpt around the
+message's or passage's keywords if it already shows the phrase's words.
+Otherwise it makes room for those words alongside the keyword window
+with the most matches. A memory added by the phrase lookup uses the
+phrase and the other keywords in its sentence. A separate name lookup
+keeps its own excerpt even if the memory also matches a phrase. Check
+the memory itself to see whether it answers the question.
 
 Inside the brackets, `stored=2026-12-26` gives the local date Sill
 stored the memory, when available. The original statement may be

@@ -126,6 +126,14 @@
    "expect": "header-only",
    "about": "the same, with a quoted phrase",
    "message": "What about \"flower rota\"?"
+  },
+  {
+   "case": "long-note",
+   "expect": "excerpt",
+   "title": "swift nesting survey",
+   "answer": "six swift boxes",
+   "about": "a quoted title at the beginning of a long note and a decision near its end",
+   "message": "In \"swift nesting survey\" how many swift boxes did we agree to fit under the eaves?"
   }
  ]
 }

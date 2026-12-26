@@ -55,12 +55,11 @@ OUTAGE = ("Selected store unavailable", "Store recall failed")
 BROKEN = ("Recall store unavailable", "Full content fetch failed", "Name lookups error", "lookup error",
           "module not loaded", "Passage recall error", "lookup could not complete", "ran out of time")
 MEMORY_LINE = re.compile(r"^  \d+\. \[")
-ORDINARY_HEADING = ("[SPONTANEOUS RECALL] Ordinary recall uses this message and the previous exchange "
-                    "when available.")
+ORDINARY_HEADING = "[SPONTANEOUS RECALL] Ordinary recall uses this message"
 LOOKUP_HEADING = ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
-                  "ordinary recall uses this message and the previous exchange when available.")
+                  "ordinary recall uses this message")
 LONG_HEADING = ("[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
-                "on= quotes the part each row was recalled for. Parts without rows may still have memories.")
+                "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
 
 
 def require(condition, message):
@@ -157,7 +156,8 @@ def memories_in(context):
         memory_id = re.search(r"\bid=([0-9a-f]{8})\b", head)
         importance = re.search(r"\bimp=(\d+(?:\.\d+)?|\?),", head)
         stored = re.search(r"\bstored=(\S+)", head)
-        memory = {"id": memory_id.group(1) if memory_id else None, "imp": importance.group(1) if importance else None,
+        memory = {"type": head.partition("[")[2].partition(",")[0],
+                  "id": memory_id.group(1) if memory_id else None, "imp": importance.group(1) if importance else None,
                   "stored": stored.group(1) if stored else None, "on": labels, "content": body}
         if score := re.search(r"\bscore=([0-9.]+|\?)", head):
             memory["score"] = score.group(1)
@@ -275,6 +275,29 @@ def matches_snippet(shown, stored, *, phrase=False):
     return True
 
 
+def summary_error(run):
+    """A fresh store can cross midnight. Neither age can contain a score."""
+    lines = run["system_message"].splitlines()[1:]
+    if run["memories"]:
+        if not lines or lines.pop(0) != "[sill] Recalled:":
+            return "missing terminal summary"
+    if len(lines) != len(run["memories"]):
+        return "the terminal summary needs one row per memory"
+    for line, memory in zip(lines, run["memories"]):
+        row = re.fullmatch(r"  (sema|epis|proc|stra) \((?:today|yesterday)\) (.+)", line)
+        sentence = re.split(r"[.!?]", memory["content"], maxsplit=1)[0].strip()
+        if len(sentence) > 100:
+            sentence = sentence[:97] + "..."
+        if not row or row.groups() != (memory["type"][:4], sentence):
+            return f'terminal summary for memory {memory["id"]} must give its type, age alone and first sentence'
+
+
+def recall_heading(run):
+    heading = LOOKUP_HEADING if any(m["on"] for m in run["memories"]) else ORDINARY_HEADING
+    # Only the frozen Claude Code transcript supplies a previous turn to recall.
+    return heading + (" and the previous exchange." if run["shape"] == "claude" else ".")
+
+
 def evidence_error(run, content_of, *, kind=None):
     if not run["log"].strip():
         return "no hook log to check for lookup failures"
@@ -283,24 +306,31 @@ def evidence_error(run, content_of, *, kind=None):
             return f"the upgraded hook still prints a score in {display}"
     # Both frozen transcripts contain one previous typed message. The clock
     # and gap depend on when the job runs, but must agree across displays.
-    timing = re.fullmatch(r"(\[TIME\] [^·]+) · typed user message #2 this session · "
+    timing = re.fullmatch(r"(\[TIME\] \S+ (\d{4}-\d{2}-\d{2}) [^·]+) · typed user message #2 this session · "
                           r"(\d+s|\d+m \d+s|\d+h \d+m|\d+d \d+h) since the previous typed message\.",
                           run["additional_context"].partition("\n")[0])
     if not timing:
         return "the assistant's time line must give typed user message #2 and its gap"
-    clock, gap = timing.groups()
+    clock, day, gap = timing.groups()
+    try:
+        run_date = date.fromisoformat(day)
+    except ValueError:
+        return "the [TIME] line has no valid date"
     if run["system_message"].partition("\n")[0] != f"{clock} · msg #2 this session · {gap} since your last message.":
         return "the terminal time line must give msg #2 with the same clock and gap"
     for memory in run["memories"]:
         try:
-            date.fromisoformat(memory["stored"] or "")
+            stored = date.fromisoformat(memory["stored"] or "")
         except ValueError:
             return f'memory {memory["id"]} has no valid stored= date'
+        if memory["stored"] != stored.isoformat() or abs((stored - run_date).days) > 1:
+            return f'memory {memory["id"]} needs a stored= date within a day of {day}'
         text = content_of(memory["id"])
         if text is None:
             return f'memory {memory["id"]} is not in the store'
         if not matches_snippet(memory["content"], text, phrase=kind == "phrase" and bool(memory["on"])):
             return f'memory {memory["id"]} shows text that does not match its stored content'
+    return summary_error(run)
 
 
 def controls_for(case):
@@ -337,8 +367,7 @@ def judge_twin(case, runs, content_of):
                     return "FAIL", f'on="{label}" in {which} is not a name or phrase of this message'
                 if not holds(label, memory["content"]):
                     return "FAIL", f'memory {memory["id"]} is shown on="{label}" and does not hold those words'
-        heading = LOOKUP_HEADING if any(m["on"] for m in run["memories"]) else ORDINARY_HEADING
-        if run["memories"] and heading not in run["additional_context"].splitlines():
+        if run["memories"] and recall_heading(run) not in run["additional_context"].splitlines():
             return "FAIL", f"{which} has the wrong recall heading"
 
     def labelled(which):
@@ -387,7 +416,7 @@ def judge_single(case, run, content_of):
     """(PASS | FAIL, why) for a message whose promise does not need a second run."""
     if not run["ok"]:
         return "FAIL", "not a good run (" + "; ".join(run["failures"]) + ")"
-    error = evidence_error(run, content_of)
+    error = evidence_error(run, content_of, kind="phrase" if case["expect"] == "excerpt" else None)
     if error:
         return "FAIL", error
     lines = run["additional_context"].split("\n")
@@ -395,8 +424,21 @@ def judge_single(case, run, content_of):
         if len(lines) == 1 and not run["memories"]:
             return "PASS", "the [TIME] line alone"
         return "FAIL", f"{len(run['memories'])} memories and {len(lines)} lines where the [TIME] line alone was promised"
-    require(case["expect"] == "long", f"unknown expectation {case['expect']!r}")
     heading = next((line for line in lines if line.startswith("[SPONTANEOUS RECALL]")), "")
+    if case["expect"] == "excerpt":
+        title, answer = case["title"], case["answer"]
+        for memory in run["memories"]:
+            text = content_of(memory["id"])
+            if title.casefold() not in text.casefold():
+                continue
+            if memory["on"] != [title] or heading != recall_heading(run):
+                return "FAIL", f'the note needs the lookup heading and on="{title}"'
+            shown = memory["content"]
+            if len(shown) >= len(text) or not holds(title, shown) or answer not in shown:
+                return "FAIL", f'the excerpt must show the words of "{title}" and "{answer}"'
+            return "PASS", f'the excerpt shows "{title}" and "{answer}"'
+        return "FAIL", f'the note titled "{title}" was not shown'
+    require(case["expect"] == "long", f"unknown expectation {case['expect']!r}")
     unlabelled = [memory["id"] for memory in run["memories"] if not memory["on"]]
     # This fixture uses the default limit and quotes no phrases that could add rows.
     if heading != LONG_HEADING:
@@ -405,13 +447,19 @@ def judge_single(case, run, content_of):
         return "FAIL", "more memories than the passage limit in the heading"
     if not run["memories"] or unlabelled:
         return "FAIL", f"{len(run['memories'])} memories, {len(unlabelled)} of them without the part they were recalled for"
-    # The rank order can put one or both invoice memories (w01, w02) in the first five.
-    invoices = [m for m in run["memories"] if "Wilfreda Sorrel" in m["content"] and "invoice" in m["content"]]
-    if not invoices:
-        return "FAIL", "no invoice memory to check the treasurer's label"
-    for memory in invoices:
-        if len(memory["on"]) != 1 or not memory["on"][0].startswith("Wilfreda Sorrel is away soon"):
-            return "FAIL", f'memory {memory["id"]} does not quote the sentence about the treasurer'
+    # Ties change which passage gets a row. The stove and money passages
+    # both mention the treasurer. The question about the bells does not.
+    message = " ".join(case["message"].split())
+    for memory in run["memories"]:
+        text = content_of(memory["id"])
+        for label in memory["on"]:
+            quote = label.removesuffix("…")
+            if not quote.strip() or quote not in message:
+                return "FAIL", f'memory {memory["id"]} has a label outside the message: "{label}"'
+            if quote.isalpha() and not re.search(rf"\b{re.escape(quote)}\b", text, re.I):
+                return "FAIL", f'memory {memory["id"]} does not hold the name "{label}"'
+            if "Wilfreda Sorrel" in text and "invoice" in text and quote.startswith("What notice does he need"):
+                return "FAIL", f'invoice memory {memory["id"]} quotes the bells question'
     return "PASS", f"{len(run['memories'])} memories, each marked with the part it was recalled for"
 
 

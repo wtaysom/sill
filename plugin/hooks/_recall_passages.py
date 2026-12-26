@@ -254,7 +254,7 @@ def passage_queries(text) -> list[str]:
 
 def passage_recall(text, fetch=None, limit: int = 5, log=None) -> list[dict]:
     """Memories for a long message: rows as `fetch` returns them, plus `passage` (its
-    index) and `passage_text` (what the memory was recalled for).
+    index), `passage_text` (what the memory was recalled for) and `is_name_list`.
 
     Every passage gets a hybrid call, and a fast call while PASSAGE_CALLS lasts; a
     passage's two lists are fused by rank. A list of names gets the hybrid call
@@ -319,7 +319,8 @@ def passage_recall(text, fetch=None, limit: int = 5, log=None) -> list[dict]:
                     f"{len(rows)} candidates")
             except Exception:
                 pass
-        return [dict(rows[mid], passage=i, passage_text=passages[i]) for mid, i in chosen]
+        return [dict(rows[mid], passage=i, passage_text=passages[i], is_name_list=i in name_lists)
+                for mid, i in chosen]
     except core.RecallUnavailable:
         raise
     except Exception:

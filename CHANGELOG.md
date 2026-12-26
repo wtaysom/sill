@@ -31,12 +31,13 @@ All notable changes to Sill are recorded here. Format loosely follows
 
 - **The prompt hook explains what it recalled.** The assistant sees
   the local date Sill stored each memory (`stored=`), when known. The
-  heading explains that ordinary recall uses your message and the
-  previous exchange when available. A quoted phrase labels every qualifying
-  match, including memories already shown. Excerpts show the phrase's
-  words where available unless a name takes priority. For long messages
-  the hook quotes the part that prompted recall and explains how the
-  parts share the limit. A part with no row may still have memories.
+  heading says when ordinary recall also used the previous exchange,
+  which only Claude Code transcripts supply. A quoted phrase labels
+  every qualifying match, including memories already shown. The hook
+  keeps the ordinary excerpt if it shows the phrase's words. Otherwise
+  it makes room for them unless a name lookup takes priority. The parts
+  of a long message share a limit. Each row quotes the part, name or
+  phrase that prompted recall. A part with no row may still have memories.
   If you raise the limit, longer rows can leave room for one fewer
   memory near the output cap. The prompt hook keeps importance but
   drops `score` from the assistant's context and your summary. The

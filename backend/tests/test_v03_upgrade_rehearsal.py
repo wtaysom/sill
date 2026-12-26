@@ -222,14 +222,15 @@ def test_the_template_names_the_hooks_that_are_wired_by_default(rehearsal):
     assert all((ROOT / "plugin/hooks" / name).is_file() for name in names)
 
 
-def test_the_invented_memories_are_forty_distinct_and_storable(rehearsal):
+def test_the_invented_memories_are_distinct_and_include_one_long_note(rehearsal):
     rows = rehearsal["load_memories"]()
-    assert len(rows) == 40
+    assert len(rows) == 41
+    assert [item["k"] for item in rows if len(item["content"]) > 400] == ["s01"]
     for item in rows:
         assert set(item) == {"k", "type", "importance", "speaker", "content"}
         assert item["type"] in {"episodic", "semantic", "procedural", "strategic"}
         assert 0 <= item["importance"] <= 1 and item["speaker"] in {"Hester", "assistant"}
-        assert 40 <= len(item["content"]) <= 400 and "/Users/" not in item["content"]
+        assert len(item["content"]) >= 40 and "/Users/" not in item["content"]
 
 
 def test_memories_that_repeat_a_key_or_a_text_are_refused(rehearsal, tmp_path):

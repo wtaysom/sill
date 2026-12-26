@@ -166,50 +166,78 @@ def _passage_rows(prompt, deadline):
         return []
 
 
-def _phrase_snippet(content, phrases):
-    """Show each phrase intact where possible, otherwise its words in the order stored."""
-    flat = " ".join(content.split())
+def _phrase_snippet(content, phrases, terms=(), phrase_context=None):
+    """Keep the ordinary excerpt if it shows the words. Otherwise fit the
+    phrase and as many of its original windows as possible in the same space."""
+    flat = " ".join((content or "").split())
     if len(flat) <= 400:
         return flat
+    if phrase_context:
+        # Only a phrase addition lacks an ordinary excerpt. Keep its
+        # original phrase window unless it misses words from the question.
+        phrase = phrases[0]
+        terms = [phrase] if phrase.lower() in flat.lower() else phrase.split()
+        preview = core.focus_snippet(flat, terms).lower()
+        question = core.extract_keywords(phrase_context.replace(phrase, " "))
+        terms.extend(word for word in question if word.lower() not in preview)
+    spans = core.focus_windows(flat, terms)
+    ordinary = " … ".join(flat[a:b] for a, b in spans)
+    visible = ordinary.casefold()
+    words = [re.findall(r"[\w'’-]+", phrase) for phrase in phrases]
+    if all(word.casefold() in visible for group in words for word in group):
+        return ordinary
+
     hits = set()
-    for phrase in phrases:
+    for phrase, group in zip(phrases, words):
         whole = re.search(re.escape(" ".join(phrase.split())), flat, re.I)
         if whole:
             hits.add(whole.span())
         else:
-            for word in re.findall(r"[\w'’-]+", phrase):
+            for word in group:
                 if match := re.search(re.escape(word), flat, re.I):
                     hits.add(match.span())
+    if not hits or all(flat[a:b].casefold() in visible for a, b in hits):
+        return ordinary  # A full-text match can lack some of the literal words.
 
-    terms = [flat[start:end] for start, end in sorted(hits)]
-    snippet = core.focus_snippet(flat, terms)
-    if all(term in snippet for term in terms):
-        return snippet
+    def excerpt(spans):
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        return " … ".join(flat[a:b] for a, b in merged)
 
-    # The opening can cut through a phrase, or the words can need more
-    # than two windows. Divide the same space among the actual matches.
-    room = 406 - sum(len(term) + len(" … ") for term in terms)
-    opening = min(120, max(0, room))
-    margin = max(0, room - opening) // (2 * len(hits))
-    windows = [(0, opening)]
-    for start, end in sorted(hits):
-        left, right = windows[-1]
-        if start - margin <= right:
-            windows[-1] = (left, max(right, end + margin))
-        else:
-            windows.append((start - margin, end + margin))
-    return " … ".join(flat[start:end] for start, end in windows if end > start)
+    # Save the richer of the two keyword windows first, then the opening.
+    # Use offsets so overlapping windows and literal ellipses are harmless.
+    def relevance(span):
+        piece = flat[span[0]:span[1]].lower()
+        return sum(term.lower() in piece for term in terms)
+
+    opening, *windows = spans
+    windows.sort(key=relevance, reverse=True)
+    windows.insert(1, opening)
+    kept = list(hits)
+    for span in windows:
+        if len(excerpt(kept + [span])) <= 406:
+            kept.append(span)
+
+    # The usual 120 + 2 * 140 characters plus two separators. Spend any
+    # remaining room on context around the matches, in the order stored.
+    margin = max(0, 406 - len(excerpt(kept))) // (2 * len(hits))
+    kept.extend((max(0, a - margin), b + margin) for a, b in hits)
+    return excerpt(kept)[:406]
 
 
-def _memory_snippet(content, keywords, name, phrases, passage):
-    """Keep a name's excerpt. Otherwise prefer the labelled phrases to broader keywords."""
+def _memory_snippet(content, keywords, name, phrases, passage, phrase_context=None):
+    """A name keeps its own excerpt, even if the row also matched a phrase."""
     if isinstance(name, str) and name.strip():
         whole = name.strip().lower() in re.sub(r"\s+", " ", content or "").lower()
         terms = [name.strip()] if whole else name.split()
-    elif phrases:
-        return _phrase_snippet(content, phrases)
-    else:
-        terms = core.extract_keywords(passage) if passage else (keywords or [])
+        return core.focus_snippet(content, terms)
+    terms = core.extract_keywords(passage) if passage else (keywords or [])
+    if phrases:
+        return _phrase_snippet(content, phrases, terms, phrase_context)
     return core.focus_snippet(content, terms)
 
 
@@ -289,6 +317,7 @@ def query_memories_vector(prompt, keywords=None):
         # opening would be two waits.
         deadline = min(_SUBPROCESS_DEADLINE-7, time.monotonic()+15)
         rows = []
+        previous = ""
         if len(prompt) > LONG_MESSAGE_CHARS and recall_passages is not None:
             rows = _passage_rows(prompt, deadline)
             if not rows and deadline - time.monotonic() < 1:
@@ -303,7 +332,8 @@ def query_memories_vector(prompt, keywords=None):
         else:
             # Save the original ranking too. A name can displace its last row.
             ordinary_rows = []
-            rows = core.fused_recall(prompt, core.previous_turn(input_data.get('transcript_path', '')),
+            previous = core.previous_turn(input_data.get('transcript_path', ''))
+            rows = core.fused_recall(prompt, previous,
                 keywords=keywords, limit=MAX_MEMORIES, fast_min_similarity=FAST_MIN_SCORE,
                 deadline=deadline, words=_lookup('Name', deadline) if NAME_LOOKUPS else None,
                 name_lookups=NAME_LOOKUPS, common_names=COMMON_NAMES, log=log,
@@ -331,8 +361,13 @@ def query_memories_vector(prompt, keywords=None):
         # Keep phrase labels on restored ordinary previews too.
         phrases = phrase_labels.get(row['id'])
         name = named.get(row['id']) if row.get('name') else None
-        snippet = _memory_snippet(content, keywords, name, phrases, row.get('passage_text'))
+        snippet = _memory_snippet(content, keywords, name, phrases, row.get('passage_text'), row.get('phrase_context'))
         result = dict(row, content=snippet)
+        if previous:
+            result['used_previous'] = True
+        if row.get('is_name_list'):
+            result['passage_names'] = [word for word in row['passage_text'].split()
+                                       if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", content or "", re.I)]
         if phrases:
             result['phrases'] = phrases
         results.append(result)
@@ -416,10 +451,13 @@ def _hint_words(text: str) -> set[str]:
     for word in extract_keywords(text, max_keywords=len(text)):
         word = word.casefold()
         if len(word) > 3 and not word.endswith("ss"):
-            word = re.sub(r"(?:ing|ed|s)$", "", word)
-            # service, serviced and servicing share the stem "servic".
-            if len(word) > 4:
-                word = word.removesuffix("e")
+            # Plurals can have another ending (evenings). Leave at least
+            # three letters, so ring and rings both keep the whole root.
+            word = word.removesuffix("s")
+            word = re.sub(r"(?<=...)(?:e?ing|ed|e)$", "", word)
+            if len(word) > 3:
+                word = re.sub(r"([bdgmnprt])\1$", r"\1", word)  # dropped
+                word = re.sub(r"y$", "i", word)                 # memory, memories
         words.add(word)
     return words
 
@@ -450,11 +488,11 @@ def _recall_heading(memories):
         extra = len(memories) - passages
         rows = "row" if MAX_MEMORIES == 1 else "rows"
         added = f", plus {extra} phrase match{'es' if extra != 1 else ''}" if extra else ""
-        phrase = " or phrase" if lookup else ""
         return (f"[SPONTANEOUS RECALL] The parts of this long message share up to {MAX_MEMORIES} {rows}{added}. "
-                f"on= quotes the part{phrase} each row was recalled for. Parts without rows may still have memories.")
+                "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
     source = "on= marks a name or phrase lookup. For unmarked rows, ordinary recall" if lookup else "Ordinary recall"
-    return f"[SPONTANEOUS RECALL] {source} uses this message and the previous exchange when available."
+    previous = " and the previous exchange" if any(m.get('used_previous') for m in memories) else ""
+    return f"[SPONTANEOUS RECALL] {source} uses this message{previous}."
 
 
 def format_results(memories: list[dict], conversations: list[dict], *, log_ids: bool = True) -> str:
@@ -488,7 +526,9 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
             src = f" src={ref}" if ref else ""
             src += "".join(f" {key}={mem[key]}" for key in ("speaker", "production", "source_store", "force") if mem.get(key))
             labels = []
-            if mem.get('passage_text'):
+            if 'passage_names' in mem:
+                labels.extend(_passage_hint(word) for word in mem['passage_names'])
+            elif mem.get('passage_text'):
                 labels.append(_passage_hint(mem['passage_text'], content=content))
             if mem.get('name'):
                 labels.append(_passage_hint(mem['name']))

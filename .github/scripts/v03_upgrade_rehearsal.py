@@ -12,8 +12,8 @@ process on that store, with the payload Claude Code sends and the payload
 Codex sends, for a set of ordinary messages (v03_hook_use.py says what that
 proves and when it fails). What the hook printed goes into the evidence.
 
-The memories are invented (v03_rehearsal_memories.jsonl): one parish, forty
-notes. No person or place in them is real.
+The memories are invented (v03_rehearsal_memories.jsonl). No person or
+place in them is real.
 
 The install is the default one: default container names and ports. On a
 personal machine those may belong to somebody's real store, so this runs only
