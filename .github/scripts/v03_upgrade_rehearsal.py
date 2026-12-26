@@ -7,6 +7,11 @@ checked out in the same directory), `./upgrade.sh --dry-run` and
 fresh client process reads the old memories back by id and stores a new one,
 and the hook commands the installer wrote are checked to run the new code.
 
+Then the install is used. The prompt hook the installer wired is run as a
+process on that store, with the payload Claude Code sends and the payload
+Codex sends, for a set of ordinary messages (v03_hook_use.py says what that
+proves and when it fails). What the hook printed goes into the evidence.
+
 The memories are invented (v03_rehearsal_memories.jsonl): one parish, forty
 notes. No person or place in them is real.
 
@@ -17,6 +22,7 @@ on a disposable GitHub-hosted Linux amd64 runner and never removes anything.
 import asyncio
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -64,6 +70,14 @@ CONTENTS = """SELECT coalesce(json_agg(json_build_object(
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def sibling(name):
+    """A module beside this file. Under `python -I` the script's own directory is not on sys.path."""
+    spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def on_a_hosted_runner():
@@ -334,6 +348,14 @@ def rehearse(source, temporary, evidence, report):
     registry.write_text(json.dumps({"mcpServers": {"unrelated": UNRELATED}}, indent=2) + "\n")
     codex.write_text(CODEX_CONFIG)
     memories = load_memories()
+    hook_use = sibling("v03_hook_use")
+    messages = hook_use.load_messages()
+    transcripts = hook_use.freeze_history(evidence / "hook/history", messages["history"])
+
+    def hooks(state):
+        return hook_use.Hooks(state, evidence / "hook", dict(HOME=str(home), PATH=str(tools), LANG="C.UTF-8"),
+                              project, settings, transcripts, messages["history"]["session"])
+
     report.update(candidate=candidate, old_tag=OLD_TAG, old_commit=git("rev-parse", "HEAD"),
                   host=dict(os=platform.system(), arch=platform.machine()),
                   engine=dict(version=docker("version", "--format", "{{.Server.Version}}"),
@@ -375,6 +397,9 @@ def rehearse(source, temporary, evidence, report):
         first = json.loads(probe("v0.3.0-read-back", [dict(tool="recall_by_id",
                                                            args=dict(memory_id=sent[0]["id"]))])["results"][0])
         require(first["content"] == sent[0]["content"], "v0.3.0 could not read back what it had just stored")
+        # What the old hook prints, for the difference: v0.3.0 looks up no name and no phrase.
+        old_shown = hooks("v0.3.0")
+        hook_use.before_picture(old_shown, messages)
         before, held = store(), psql(CONTENTS)
         check_contents(sent, held)
         seeds = sum(1 for line in (checkout / "seed/methodology.jsonl").read_text().splitlines()
@@ -474,6 +499,22 @@ def rehearse(source, temporary, evidence, report):
         report["hooks"] = dict(installed=events, identical_to_commit=sorted(new_hooks),
                                changed_since_v030=sorted(name for name in new_digests
                                                          if old_digests.get(name) != new_digests[name]))
+
+        phase("use: the installed prompt hook, started as Claude Code and as Codex start it")
+        by_prefix = {}
+        for row in psql(CONTENTS):
+            require(by_prefix.setdefault(row["id"][:8], row["content"]) == row["content"],
+                    "two memories share the eight characters the hook prints of an id")
+        new_shown = hooks("upgraded")
+        try:
+            ok, lines, outcome = hook_use.use(new_shown, messages, by_prefix.get)
+        finally:
+            (evidence / "hook/shown.json").write_text(json.dumps(
+                old_shown.shown() + new_shown.shown(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+            print(hook_use.table(old_shown.rows + new_shown.rows), flush=True)
+        report["hook_use"] = outcome
+        print(hook_use.summary(outcome["twins"], outcome["singles"], lines), flush=True)
+        require(ok, "the hook's use did not pass: " + " ".join(line for line in lines if "NOT" in line or "FAILED" in line))
     finally:
         # Never remove resources. The runner tears down its own daemon.
         for service, name in CONTAINERS.items() if on_a_hosted_runner() else ():

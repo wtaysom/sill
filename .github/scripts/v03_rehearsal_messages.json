@@ -1,0 +1,131 @@
+{
+ "history": {
+  "session": "00000000-0000-4000-8000-000000000301",
+  "asked": "2026-12-26T01:00:00.000Z",
+  "answered": "2026-12-26T01:00:20.000Z",
+  "question": "Could you remind me which day the parish magazine goes to the printer?",
+  "reply": "The magazine goes to the printer on the 20th of each month, and copy that arrives after the 17th waits a month."
+ },
+ "twins": [
+  {
+   "case": "name-in-passing",
+   "kind": "name",
+   "labels": [
+    "Ignatius Bream"
+   ],
+   "settings": {},
+   "about": "a question about the flower rota that names the organist in passing",
+   "message": "Sort out the flower rota for next month with whoever keeps it: which weeks have no arranger, what the weekly allowance is, and whether a new volunteer can start straight away. Copy Ignatius Bream in as well, since his practice evening may clash.",
+   "fallback": [
+    "Bream"
+   ]
+  },
+  {
+   "case": "name-in-passing-limit-2",
+   "kind": "name",
+   "labels": [
+    "Ignatius Bream"
+   ],
+   "settings": {
+    "SILL_RECALL_MAX_MEMORIES": "2"
+   },
+   "about": "the same message with two places instead of five",
+   "message": "Sort out the flower rota for next month with whoever keeps it: which weeks have no arranger, what the weekly allowance is, and whether a new volunteer can start straight away. Copy Ignatius Bream in as well, since his practice evening may clash.",
+   "fallback": [
+    "Bream"
+   ]
+  },
+  {
+   "case": "name-in-a-short-question",
+   "kind": "name",
+   "labels": [
+    "Ignatius Bream"
+   ],
+   "settings": {},
+   "about": "a one-line question about the flower rota that names the organist",
+   "message": "Which weeks of the flower rota still have no arranger, and has Ignatius Bream been told about them?",
+   "fallback": [
+    "Bream"
+   ]
+  },
+  {
+   "case": "two-people-one-surname",
+   "kind": "name",
+   "labels": [
+    "Orla Pettifer",
+    "Dunstan Pettifer"
+   ],
+   "forbidden": [
+    "Pettifer"
+   ],
+   "settings": {},
+   "about": "two people who share a surname, named in a message about the flower rota",
+   "message": "Before the flower rota for next month goes up on the noticeboard, ask Orla Pettifer and then Dunstan Pettifer whether either of them minds the pedestal being moved."
+  },
+  {
+   "case": "title-in-passing",
+   "kind": "phrase",
+   "labels": [
+    "winter coal reckoning"
+   ],
+   "settings": {},
+   "about": "a message about the flowers that ends by quoting a note's title",
+   "message": "For the flowers next month, check what was agreed about the rota, the weekly allowance and which weeks still have no arranger. Afterwards, remind me to look again at \"winter coal reckoning\"."
+  },
+  {
+   "case": "title-in-passing-limit-2",
+   "kind": "phrase",
+   "labels": [
+    "winter coal reckoning"
+   ],
+   "settings": {
+    "SILL_RECALL_MAX_MEMORIES": "2"
+   },
+   "about": "the same message with two places instead of five",
+   "message": "For the flowers next month, check what was agreed about the rota, the weekly allowance and which weeks still have no arranger. Afterwards, remind me to look again at \"winter coal reckoning\"."
+  },
+  {
+   "case": "quoted-title",
+   "kind": "phrase",
+   "labels": [
+    "winter coal reckoning"
+   ],
+   "settings": {},
+   "about": "a question that quotes a note's title and is about that note",
+   "message": "What did we settle in \"winter coal reckoning\" about how many bags to order this year?"
+  },
+  {
+   "case": "paste-then-request",
+   "kind": "phrase",
+   "labels": [
+    "bell frame faculty"
+   ],
+   "forbidden": [
+    "quinquennial inspection"
+   ],
+   "settings": {},
+   "about": "a pasted letter that quotes one phrase, then a request that quotes another",
+   "message": "<pasted_content>\nI would be glad to join the flower rota and can take a week next month. Could you tell me what the weekly allowance is, where the vases are kept and who gives the instruction? I read in the magazine that the \"quinquennial inspection\" may close the church for a day, so please say if that changes the weeks.\n</pasted_content>\n\nPlease find what we noted under \"bell frame faculty\" before I answer her, and tell me whether the tower work closes the church as well."
+  }
+ ],
+ "singles": [
+  {
+   "case": "long-message",
+   "expect": "long",
+   "about": "a typed message over 2,000 characters",
+   "message": "I have the council meeting on Thursday and I am trying to get my notes into one place before then, so please bear with a long message.\n\nFirst the heating. The hall was cold again at the lunch club last week and two people went home early. I think the boiler was serviced in the autumn but I cannot find the sheet. Can you tell me when it was last done, who did it, and what the service costs? If there is a bill coming I would rather the council heard it from me than from the caretaker.\n\nSecond, the vestry stove. I remember we worked out the order for this winter and wrote it down, but I do not remember the number of bags or which merchant we chose. I need both for the treasurer's sheet.\n\nThird, the bells. Dunstan Pettifer rang me on Monday about a wedding next month. He wrote afterwards:\n\n> We can ring before and after if the couple want it, but I have only four certain so far and the tenor rope still worries me.\n\nWhat notice does he need, what does a band cost the couple, and did we ever write down what is wrong with that rope?\n\nFourth, money. Wilfreda Sorrel is away soon and I do not want invoices sitting unpaid while she is gone. What did she say may be paid without her, and where is it recorded? There was also something about the fabric fund and notice for withdrawals that I ought to mention if the gutter repair goes ahead.\n\nFifth, the flowers. Edith Marrable asked me whether a new volunteer can be added before the festival weeks and what the weekly allowance is. I said I would look it up and I have not.\n\nSixth, the hall. Somebody wants it for a jumble sale, and I cannot remember what we agreed about who approves a jumble sale or what a hirer must sign before a booking is firm. I shall also need to say what the hall costs by the hour.\n\nLast, the registry. I had a letter asking who signed the last inspection of the building and when the next one falls due. I would like to answer that this week.\n\nCould you pull together what we already have on each of these, in the order above, and say plainly where we have nothing written down? I will type up the agenda tonight."
+  },
+  {
+   "case": "two-keywords-name",
+   "expect": "header-only",
+   "about": "long enough to ask with, but only two keywords: the documents say nothing is recalled",
+   "message": "What about Orla Pettifer?"
+  },
+  {
+   "case": "two-keywords-phrase",
+   "expect": "header-only",
+   "about": "the same, with a quoted phrase",
+   "message": "What about \"flower rota\"?"
+  }
+ ]
+}
