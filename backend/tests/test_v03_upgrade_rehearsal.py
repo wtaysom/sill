@@ -150,6 +150,42 @@ def test_two_memories_under_one_id_fail(rehearsal):
         rehearsal["check_contents"]([sent(), sent("m2", content="Other words.")], [held()])
 
 
+@pytest.mark.parametrize("fault", [None, "no-row", "wrong-id", "changed", "missing", "duplicate", "extra",
+                                   "batch-id", "batch-text", "null", "wrong-error"])
+def test_short_ids_come_from_one_printed_block_and_fetch_the_right_full_memories(rehearsal, fault):
+    first = row("11111111-0000-4000-8000-000000000001", content="The tower key is on the hook.")
+    second = row("22222222-0000-4000-8000-000000000002", content="The clerk has the spare.")
+    other = row("00000000-0000-4000-8000-000000000003")
+    store = {r["id"][:8]: r for r in (other, second, first)}
+    parse = rehearsal["sibling"]("v03_hook_use").memories_in
+    runs = [dict(name="earlier", memories=parse("  1. [semantic, imp=0.6, id=00000000] Another note.")),
+            dict(name="shown", memories=parse("  1. [semantic, imp=0.6, id=11111111] The tower key …\n"
+                                              "  2. [semantic, imp=0.6, id=22222222] The clerk …"))]
+
+    def probe(name, calls):
+        one, both, absent = calls
+        assert one == dict(tool="recall_by_id", args={"memory_id": "11111111"})
+        assert both == dict(tool="recall_batch", args={"memory_ids": ["11111111", "22222222"]})
+        assert absent["tool"] == "recall_by_id" and absent["expect_error"]
+        prefix = absent["args"]["memory_id"]
+        assert len(prefix) == 8 and prefix not in store
+        error = f"Error: No memory matches prefix {prefix}. Check the id or pass the full UUID."
+        wrong = dict(first, id="11111111-0000-4000-8000-000000000009")
+        changed = dict(first, content="The tower key …")
+        single = {"no-row": None, "wrong-id": wrong, "changed": changed}.get(fault, first)
+        batch = {"missing": [first], "duplicate": [first, first], "extra": [first, second, second],
+                 "batch-id": [wrong, second], "batch-text": [changed, second]}.get(fault, [second, first])
+        return dict(results=[json.dumps(single), json.dumps(batch),
+                             {"null": "null", "wrong-error": "Error: invalid id"}.get(fault, error)])
+
+    if fault:
+        with pytest.raises(RuntimeError):
+            rehearsal["check_short_ids"](probe, runs, store)
+    else:
+        result = rehearsal["check_short_ids"](probe, runs, store)
+        assert result["run"] == "shown" and result["ids"] == ["11111111", "22222222"]
+
+
 def test_backup_needs_every_fixture_in_the_memories_id_column(rehearsal, tmp_path):
     archive = tmp_path / "backup.sql.gz"
     fixtures = [sent("m1", "aaaa"), sent("m2", "bbbb"), sent("m3", "cccc")]

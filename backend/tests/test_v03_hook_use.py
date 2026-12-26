@@ -129,6 +129,8 @@ def test_the_limit_two_cases_are_the_same_messages_with_one_setting_changed():
 def test_the_single_messages_are_what_their_cases_say():
     long = SINGLES["long-message"]["message"]
     assert len(long) > 2000 and _harness.typed_text(long) is not None
+    assert [text for names, text in passages._queries(long) if names] == [use.LONG_NAMES]
+    assert len(NOTE) > 406  # The complete note cannot pass the excerpt size check.
     for name in ("two-keywords-name", "two-keywords-phrase"):
         message = SINGLES[name]["message"]
         assert len(message) >= 20 and len(core.extract_keywords(message)) == 2
@@ -206,7 +208,7 @@ def test_the_prompt_command_is_the_one_the_installer_wrote():
 ORDINARY_HEADING = "[SPONTANEOUS RECALL] Ordinary recall uses this message and the previous exchange."
 LOOKUP_HEADING = ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
                   "ordinary recall uses this message and the previous exchange.")
-LONG_HEADING = ("[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
+LONG_HEADING = ("[SPONTANEOUS RECALL] Up to 5 rows total for this long message. "
                 "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
 
 
@@ -754,6 +756,14 @@ def test_a_phrase_found_with_its_words_apart_is_a_holder_too():
     assert judge(PHRASE, good(*ROTA, apart), good(*ROTA), good(*ROTA, apart))[0] == "PASS (brought in)"
 
 
+def test_a_phrase_excerpt_must_keep_a_title_that_the_memory_holds_intact():
+    text = "Winter followed the coal reckoning."
+    note = text + " The stove was cold." * 30 + " Winter coal reckoning."
+    on = good((COAL[0], text, COAL[2]))
+    verdict, why = use.judge_twin(PHRASE, runs_for(PHRASE, on, good(*ROTA), on), {**STORE, COAL[0]: note}.get)
+    assert verdict == "FAIL" and "intact" in why
+
+
 def test_the_grader_checks_each_piece_when_a_phrase_needs_three_windows(prompt_hook):
     gap = "The vestry reviewed the accounts. " * 20
     note = gap.join(["Opening. ", "Reckoning. ", "Winter. ", "Coal. ", "End."])
@@ -786,8 +796,14 @@ def test_two_keywords_must_get_the_time_line_alone():
     assert use.judge_single(case, use.read_output(raw(stdout="")), STORE.get)[0] == "FAIL"
 
 
+@pytest.mark.parametrize("message, answers", [
+    (NOTE_CASE["message"], ["six swift boxes"]),
+    ('In "swift nesting survey" what did the slaters find in the cavities, and what goes under the eaves?',
+     ["the slaters found feathers and scraps of straw in six cavities", "six swift boxes under the shaded eaves"]),
+])
 @pytest.mark.parametrize("already_shown", [True, False])
-def test_the_hook_excerpts_the_long_note_for_its_title_and_answer(prompt_hook, monkeypatch, already_shown):
+def test_the_hook_excerpts_the_long_note_for_its_title_and_answer(prompt_hook, monkeypatch, already_shown,
+                                                                 message, answers):
     hook = prompt_hook.head()
     hook.input_data = {}
     title = NOTE_CASE["title"]
@@ -796,20 +812,22 @@ def test_the_hook_excerpts_the_long_note_for_its_title_and_answer(prompt_hook, m
     monkeypatch.setattr(core, "fused_recall", lambda *a, **k: [row] if already_shown else [])
     monkeypatch.setattr(core, "word_rows", lambda *a, **k: [row])
     monkeypatch.setattr(core, "full_contents", lambda *a, **k: {row["id"]: NOTE})
-    message = NOTE_CASE["message"]
     assert core.extract_rare_names(message) == []
     rows = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
     printed = HEADER + "\n\n" + hook.format_results(rows, [], log_ids=False)
     run = use.read_output(raw(printed, shape="codex"))
-    assert run["memories"][0]["content"] == LONG_NOTE[1]
+    shown = run["memories"][0]["content"]
+    assert all(answer in shown for answer in answers)
+    assert shown == core.focus_snippet(NOTE, core.extract_keywords(message))
     assert use.judge_single(NOTE_CASE, run, {"aaaaaaaa": NOTE}.get)[0] == "PASS"
 
 
-@pytest.mark.parametrize("missing", ["note", "label", "title", "answer", "excerpt"])
+@pytest.mark.parametrize("missing", ["note", "label", "title", "intact", "answer", "excerpt"])
 def test_the_long_note_needs_its_label_title_and_answer_in_one_excerpt(missing):
     mid, excerpt, title = LONG_NOTE
     assert use.judge_single(NOTE_CASE, good(LONG_NOTE), STORE.get)[0] == "PASS"
     row = {"note": ROTA[0], "label": (mid, excerpt), "title": (mid, NOTE[-150:], title),
+           "intact": (mid, "Swift … nesting survey. … " + NOTE[-150:], title),
            "answer": (mid, NOTE[:260], title), "excerpt": (mid, NOTE, title)}[missing]
     assert use.judge_single(NOTE_CASE, good(row), STORE.get)[0] == "FAIL"
 
@@ -831,11 +849,11 @@ def test_a_long_message_must_be_recalled_for_passage_by_passage():
     assert use.judge_single(case, use.read_output(raw()), STORE.get)[0] == "FAIL"
 
 
-@pytest.mark.parametrize("missing", ["up to 5 rows", "The parts of this long message share ",
+@pytest.mark.parametrize("missing", ["Up to 5 rows", "total ", "for this long message",
                                     "on= quotes the part, name or phrase for each row.",
                                     "Parts without rows may still have memories."])
 def test_long_heading_must_explain_how_the_parts_share_the_actual_limit(missing):
-    heading = LONG_HEADING.replace(missing, "up to 50 rows" if missing == "up to 5 rows" else "")
+    heading = LONG_HEADING.replace(missing, "Up to 50 rows" if missing == "Up to 5 rows" else "")
     run = use.read_output(raw(context(*TREASURER, heading=heading)))
     assert use.judge_single(SINGLES["long-message"], run, STORE.get)[0] == "FAIL"
 
@@ -852,6 +870,16 @@ def test_each_treasurer_row_shown_must_point_past_the_bells(index):
     rows = TREASURER.copy()
     rows[index] = (*rows[index][:2], "What notice does he need, what does a band cost the couple, …")
     assert grade(*rows) == "FAIL"
+
+
+@pytest.mark.parametrize("text, label", [
+    ("Thursdays suit the Pettifers.", "Pettifer"),
+    ("The rota changed.", "Thursday Pettifer Monday Sorrel Marrable"),
+])
+def test_the_names_passage_can_label_a_plural_or_fall_back_to_its_list(text, label):
+    shown = context(("aaaaaaaa", text, label), heading=LONG_HEADING)
+    run = use.read_output(raw(shown))
+    assert use.judge_single(SINGLES["long-message"], run, {"aaaaaaaa": text}.get)[0] == "PASS"
 
 
 @pytest.mark.parametrize("label, passes", [

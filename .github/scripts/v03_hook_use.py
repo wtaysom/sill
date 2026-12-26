@@ -58,8 +58,9 @@ MEMORY_LINE = re.compile(r"^  \d+\. \[")
 ORDINARY_HEADING = "[SPONTANEOUS RECALL] Ordinary recall uses this message"
 LOOKUP_HEADING = ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
                   "ordinary recall uses this message")
-LONG_HEADING = ("[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
+LONG_HEADING = ("[SPONTANEOUS RECALL] Up to 5 rows total for this long message. "
                 "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
+LONG_NAMES = "Thursday Pettifer Monday Sorrel Marrable"
 
 
 def require(condition, message):
@@ -251,6 +252,10 @@ def holds(label, content):
     return bool(words) and all(word in text for word in words)
 
 
+def intact(label, text):
+    return re.search(rf"(?<!\w){re.escape(label)}(?!\w)", " ".join(text.split()), re.I) is not None
+
+
 def matches_snippet(shown, stored, *, phrase=False):
     """Check the entire short memory or each excerpt in order against the stored text."""
     flat = " ".join(stored.split())
@@ -367,6 +372,9 @@ def judge_twin(case, runs, content_of):
                     return "FAIL", f'on="{label}" in {which} is not a name or phrase of this message'
                 if not holds(label, memory["content"]):
                     return "FAIL", f'memory {memory["id"]} is shown on="{label}" and does not hold those words'
+                if (case["kind"] == "phrase" and intact(label, content_of(memory["id"]))
+                        and not intact(label, memory["content"])):
+                    return "FAIL", f'memory {memory["id"]} should show "{label}" intact'
         if run["memories"] and recall_heading(run) not in run["additional_context"].splitlines():
             return "FAIL", f"{which} has the wrong recall heading"
 
@@ -434,8 +442,8 @@ def judge_single(case, run, content_of):
             if memory["on"] != [title] or heading != recall_heading(run):
                 return "FAIL", f'the note needs the lookup heading and on="{title}"'
             shown = memory["content"]
-            if len(shown) >= len(text) or not holds(title, shown) or answer not in shown:
-                return "FAIL", f'the excerpt must show the words of "{title}" and "{answer}"'
+            if not intact(title, shown) or answer not in shown:
+                return "FAIL", f'the excerpt must show "{title}" intact and "{answer}"'
             return "PASS", f'the excerpt shows "{title}" and "{answer}"'
         return "FAIL", f'the note titled "{title}" was not shown'
     require(case["expect"] == "long", f"unknown expectation {case['expect']!r}")
@@ -454,9 +462,14 @@ def judge_single(case, run, content_of):
         text = content_of(memory["id"])
         for label in memory["on"]:
             quote = label.removesuffix("…")
+            # This fixture's five names all take a simple plural. The list
+            # itself is a fallback only when none can be picked out.
+            if quote == LONG_NAMES and not any(re.search(rf"\b{name}s?\b", text, re.I)
+                                               for name in LONG_NAMES.split()):
+                continue
             if not quote.strip() or quote not in message:
                 return "FAIL", f'memory {memory["id"]} has a label outside the message: "{label}"'
-            if quote.isalpha() and not re.search(rf"\b{re.escape(quote)}\b", text, re.I):
+            if quote.isalpha() and not re.search(rf"\b{re.escape(quote)}s?\b", text, re.I):
                 return "FAIL", f'memory {memory["id"]} does not hold the name "{label}"'
             if "Wilfreda Sorrel" in text and "invoice" in text and quote.startswith("What notice does he need"):
                 return "FAIL", f'invoice memory {memory["id"]} quotes the bells question'

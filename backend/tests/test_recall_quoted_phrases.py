@@ -337,7 +337,7 @@ def test_a_failed_full_content_fetch_keeps_ordinary_previews_only(prompt_hook, m
     assert [a["name"] for a in asked] == (["hedgerow arithmetic"] if MESSAGE in prompt else [])
     context = out["hookSpecificOutput"]["additionalContext"]
     assert ROW["content"] in context and HELD["content"] not in context
-    assert ("The parts of this long message share" in context) == (len(prompt) > 2000)
+    assert ("total for this long message" in context) == (len(prompt) > 2000)
     assert exposed == [ROW["id"]]
     assert "Store recall failed" not in out["systemMessage"]
     log = (prompt_hook.log_dir / LOG).read_text()
@@ -411,21 +411,55 @@ def test_a_title_in_the_opening_keeps_the_ordinary_answer_window(prompt_hook, pa
     assert hook._memory_snippet(note, keywords, None, ["hedgerow arithmetic"], passage) == ordinary
 
 
-def test_words_already_visible_apart_do_not_move_the_excerpt_to_an_intact_phrase(prompt_hook):
-    note = "Arithmetic for the hedgerow. " + FILLER + "We bought 17 bolts." + FILLER + "Hedgerow arithmetic."
-    ordinary = core.focus_snippet(note, ["bolts"])
-    assert prompt_hook.head()._memory_snippet(note, ["bolts"], None, ["hedgerow arithmetic"], None) == ordinary
+@pytest.mark.parametrize("own", [(), (HELD,)])
+def test_scattered_words_cannot_hide_the_intact_title_and_the_decision_after_it(prompt_hook, monkeypatch, own):
+    hook, _ = wired(prompt_hook, monkeypatch, own=own)
+    note = ("Vestry fuel log, kept by the sacristan. Last winter the stove burned 31 bags of coal between Advent "
+            "and Candlemas, and the reckoning at the end of the season showed two bags left in the bunker and one "
+            "spoiled by damp. The choir now rehearses on Thursdays as well, so the stove is lit on four evenings "
+            "and not three, and the old figure is no guide. Loose coal by the ton would be cheaper, but the bunker "
+            "cannot take it and the bags are easier for the verger to carry. This log is superseded by the note "
+            'titled "Winter coal reckoning", where the churchwardens settled on 38 from Brackwell Fuels in two loads.')
+    message = 'What did we settle in "winter coal reckoning" about how many bags to order this year?'
+    monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
+    row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert row["content"].endswith('"Winter coal reckoning", where the churchwardens settled on 38 '
+                                   'from Brackwell Fuels in two loads.')
+    assert len(row["content"]) <= 406
+
+
+def test_an_intact_title_must_be_whole_words_even_when_the_opening_looks_similar(prompt_hook):
+    note = "Hedgerow arithmetical tables. " + FILLER + "Hedgerow Arithmetic. We counted 17 bolts."
+    snippet = prompt_hook.head()._phrase_snippet(note, ["hedgerow arithmetic"])
+    assert "Hedgerow Arithmetic. We counted 17 bolts." in snippet
+
+
+@pytest.mark.parametrize("title", ["hedgerow arithmetics", "hedgerow arithmetic"])
+def test_ordinary_windows_stay_when_every_available_word_is_visible(prompt_hook, title):
+    note = "Arithmetic for the hedgerow. " + FILLER
+    assert prompt_hook.head()._phrase_snippet(note, [title]) == core.focus_snippet(note, [])
+
+
+def test_even_four_titles_with_six_scattered_words_each_fit_the_excerpt_limit(prompt_hook):
+    # 90 characters per title. With a separator between every word the hits alone would take 409.
+    titles = [" ".join([f"entry{i:010d}", *(f"word{i:09d}{j}" for j in range(5))]) for i in range(4)]
+    assert all(len(title) == 90 for title in titles)
+    note = (" " + FILLER).join(" ".join(titles).split())
+    snippet = prompt_hook.head()._phrase_snippet(note, titles)
+    assert all(title.split()[0] in snippet for title in titles)
+    assert len(snippet) <= 406
 
 
 @pytest.mark.parametrize("passage", [None, "What dye was used for the linen bolts?"])
 def test_making_room_for_a_late_phrase_keeps_the_richer_keyword_window(prompt_hook, passage):
     hook = prompt_hook.head()
-    note = FILLER + "Blue dye." + FILLER + "We bought 17 bolts of linen." + FILLER + "Hedgerow Arithmetic."
+    note = FILLER.join(["Stock ledger. ", "Blue dye. ", "We bought 17 bolts of linen. ", "Hedgerow Arithmetic."])
     keywords = ["pattern"] if passage else ["dye", "bolts", "linen"]
     ordinary = core.focus_snippet(note, core.extract_keywords(passage) if passage else keywords)
     assert "Blue dye" in ordinary and "17 bolts" in ordinary and "Hedgerow" not in ordinary
     snippet = hook._memory_snippet(note, keywords, None, ["hedgerow arithmetic"], passage)
     assert ordinary.split(" … ")[-1] in snippet and snippet.endswith("Hedgerow Arithmetic.")
+    assert snippet.startswith(note[:120]) and "Blue dye" not in snippet
     assert len(snippet) <= 406
 
 
@@ -457,14 +491,14 @@ def test_a_phrase_excerpt_can_show_separated_words_and_another_phrase(prompt_hoo
 
 
 @pytest.mark.parametrize("name", ["Wren", "Tobias Wren"])
-def test_a_phrase_label_leaves_a_names_excerpt_alone(prompt_hook, monkeypatch, name):
+def test_a_phrase_label_and_a_name_can_both_be_seen(prompt_hook, monkeypatch, name):
     hook, _ = wired(prompt_hook, monkeypatch, own=(HELD,))
     hook.NAME_LOOKUPS = 1
     note = FILLER + "Hedgerow arithmetic." + FILLER + name + " kept the books."
     monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
     row, = hook.query_memories_vector(f'Did "{name}" call the ledger "hedgerow arithmetic"?')
     assert row["name"] == name and "hedgerow arithmetic" in row["phrases"]
-    assert row["content"] == core.focus_snippet(note, [name])
+    assert "Hedgerow arithmetic." in row["content"]
     assert "Wren kept the books." in row["content"]
 
 
@@ -653,7 +687,7 @@ def test_in_a_long_message_the_phrase_rows_follow_the_passage_rows(prompt_hook, 
     assert [a["name"] for a in asked] == ["hedgerow arithmetic"]
     printed = hook.format_results(rows, [], log_ids=False)
     assert printed.splitlines()[0] == (
-        "[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows, plus 1 phrase match. "
+        "[SPONTANEOUS RECALL] Up to 5 rows total for this long message, plus 1 phrase match. "
         "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
     assert 'on="Why did the harbour board stop paying for the ledgers?"' in printed
     assert 'on="hedgerow arithmetic"' in printed
@@ -669,13 +703,14 @@ def test_a_long_messages_extra_phrase_row_uses_the_question_around_the_phrase(pr
     assert rows[-1]["id"] == HELD["id"] and "17 bolts" in rows[-1]["content"]
 
 
-def test_an_added_note_keeps_its_excerpt_when_it_already_shows_the_question_words(prompt_hook, monkeypatch):
+def test_an_added_note_uses_the_whole_question_even_when_the_opening_mentions_every_term(prompt_hook, monkeypatch):
     hook, _ = wired(prompt_hook, monkeypatch, own=())
     note = "Hedgerow arithmetic. We bought 17 bolts of linen. " + FILLER + "The bolts were damaged."
     monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
-    message = 'How many bolts did we buy in "hedgerow arithmetic"?'
+    message = 'The note was "hedgerow arithmetic". How many bolts did we buy?'
     row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
-    assert row["content"] == core.focus_snippet(note, ["hedgerow arithmetic"])
+    assert row["content"] == core.focus_snippet(note, core.extract_keywords(message))
+    assert "The bolts were damaged" in row["content"]
 
 
 def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(prompt_hook, monkeypatch):
@@ -686,7 +721,7 @@ def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(promp
     printed = hook.format_results(rows, [], log_ids=False)
     assert 'on="Which note did the clerk write?" on="hedgerow arithmetic"' in printed
     assert printed.splitlines()[0] == (
-        "[SPONTANEOUS RECALL] The parts of this long message share up to 5 rows. "
+        "[SPONTANEOUS RECALL] Up to 5 rows total for this long message. "
         "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
 
 

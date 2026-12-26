@@ -15,6 +15,7 @@ again, not just tested again.
 No database and no subprocess: see the prompt_hook fixture in conftest.py.
 """
 import json
+import re
 import stat
 import subprocess
 import threading
@@ -471,6 +472,29 @@ def test_a_names_passage_labels_only_the_names_in_the_memory(prompt_hook, monkey
     assert line.endswith(f'on="Marguerite" on="Tobias"] {note}') and 'on="Hereford' not in line
 
 
+@pytest.mark.parametrize("note, labels", [
+    ("Thursdays and Mondays suit the Pettifers best. The Sorrels and the Marrables come on Friday.",
+     ['Thursday', 'Pettifer', 'Monday', 'Sorrel', 'Marrable']),
+    ("The PETTIFERS come on thursdays.", ['Thursday', 'Pettifer']),
+    ("A letter from MARRABLE.", ['Marrable']),
+    ("The boiler was serviced in September.", ['Thursday Pettifer Monday Sorrel Marrable']),
+])
+def test_names_passage_matches_word_forms_or_quotes_the_list(prompt_hook, monkeypatch, note, labels):
+    hook = prompt_hook.head()
+    names = "Thursday Pettifer Monday Sorrel Marrable"
+    routed(hook, monkeypatch, [dict(ROW, is_name_list=True, passage_text=names, content=note)])
+    rows = hook.query_memories_vector(LONG_TYPED)
+    line = hook.format_results(rows, [], log_ids=False).splitlines()[1]
+    assert re.findall(r' on="([^"]*)"', line) == labels
+
+
+def test_a_name_that_is_also_a_stop_word_still_matches_in_another_case(prompt_hook, monkeypatch):
+    hook = prompt_hook.head()
+    routed(hook, monkeypatch, [dict(ROW, is_name_list=True, passage_text="May Pettifer", content="Ask MAY.")])
+    rows = hook.query_memories_vector(LONG_TYPED)
+    assert 'on="May"] Ask MAY.' in hook.format_results(rows, [], log_ids=False)
+
+
 # --- the hook: routing, what is printed, what is kept ---------------------------------------
 
 PASSAGE_ROW = dict(ROW, passage=1, passage_text='You said the "ledgers" were burned — They were sold to a dealer '
@@ -560,7 +584,7 @@ def test_a_memory_count_of_zero_skips_store_recall_for_a_long_message_too(prompt
 def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook, monkeypatch):
     monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "3")
     out = prompt_hook.head().format_results([dict(PASSAGE_ROW)], [])
-    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] The parts of this long message share up to 3 rows. "
+    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] Up to 3 rows total for this long message. "
                                    "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
     hint = PASSAGE_ROW["passage_text"].replace('"', "'")[:60]      # one line: sixty characters, quotes made safe
     assert hint == "You said the 'ledgers' were burned — They were sold to a dea"
@@ -579,7 +603,7 @@ def test_the_label_follows_the_memory_to_a_later_sentence_of_its_part(prompt_hoo
 def test_a_limit_of_one_is_one_row(prompt_hook, monkeypatch):
     monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "1")
     out = prompt_hook.head().format_results([PASSAGE_ROW], [], log_ids=False)
-    assert "The parts of this long message share up to 1 row." in out
+    assert "Up to 1 row total for this long message." in out
 
 
 @pytest.mark.parametrize("sentence, content", [

@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import random
+import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -346,6 +347,28 @@ class CognitiveMemory:
                 GROUP BY speaker HAVING COUNT(*) >= $1 ORDER BY count DESC, speaker LIMIT $2""",
                 min_count, limit)
             return [(row["speaker"], int(row["count"])) for row in rows]
+
+    async def resolve_recall_id(self, value: str) -> UUID:
+        """Expand a short id for the two MCP fetch tools. Full ids need no lookup."""
+        if isinstance(value, str) and len(value) >= 32:
+            try:
+                return UUID(value)
+            except ValueError:
+                pass
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{8,31}", value):
+            raise ValueError("Pass a full UUID or a unique prefix of at least 8 hexadecimal digits.")
+
+        # Inclusive bounds also work for an all-f prefix. Keep the indexed
+        # UUID column bare and stop as soon as ambiguity is established.
+        rows = await self._pool.fetch(
+            "SELECT id FROM memories WHERE id BETWEEN $1 AND $2 AND archived_at IS NULL LIMIT 2",
+            UUID(value.ljust(32, "0")), UUID(value.ljust(32, "f")),
+        )
+        if not rows:
+            raise ValueError(f"No memory matches prefix {value}. Check the id or pass the full UUID.")
+        if len(rows) > 1:
+            raise ValueError(f"More than one memory matches prefix {value}. Pass a longer prefix or the full UUID.")
+        return rows[0]["id"]
 
     async def recall_by_id(self, memory_id: UUID) -> Memory | None:
         async with self._pool.acquire() as conn:

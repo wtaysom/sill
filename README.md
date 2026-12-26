@@ -101,6 +101,13 @@ Sill adds 39 tools to the assistant. The two that matter day to day are
 and by wording together. The rest read and link memories, track goals, and
 record when a memory replaces an older one.
 
+To read a whole memory, your assistant can give `recall_by_id` the
+short `id=` from a prompt's recall block. It can fetch several at once
+with `recall_batch`. Both accept a full UUID or at least eight hexadecimal
+digits from the start of one, provided they identify a single unarchived
+memory. Both return full UUIDs. Tools that change or link memories,
+including `forget`, `update_importance` and `connect`, require full UUIDs.
+
 In Claude Desktop the assistant uses these tools when you ask, or when it
 judges that a memory is relevant. In Claude Code and Codex CLI you can add
 [hooks](#hooks-for-claude-code-and-codex) that recall on every prompt and
@@ -110,7 +117,7 @@ You can also work from a terminal:
 
 ```bash
 sill notice --help    # store one memory deliberately
-sill show <memory-id> # read a memory by its ID
+sill show <memory-id> # read a memory by its full UUID
 ```
 
 `sill notice` requires `--speaker`, because a memory with no speaker cannot
@@ -243,8 +250,10 @@ Your summary shows relative ages. The assistant sees the local date
 Sill stored each memory (`stored=2026-12-26`), when available.
 `on="..."` quotes the part of a long message, name or phrase that
 prompted recall. When the hook searches for several names together,
-it labels each row with the names found in that memory. The parts
-share a limit, so a missing topic can still be worth looking up.
+it labels each row with the names it recognises in that memory. If it
+recognises none, it quotes the list. By default a long message gets
+up to five rows in total. Quoted phrases can add up to three more.
+A missing topic can still be worth looking up.
 
 Ordinary recall uses your message. In Claude Code it can also use
 the previous exchange. The heading says when it did. This applies

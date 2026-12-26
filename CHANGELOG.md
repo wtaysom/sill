@@ -29,23 +29,34 @@ All notable changes to Sill are recorded here. Format loosely follows
 
 ### Changed
 
-- **The prompt hook explains what it recalled.** The assistant sees
-  the local date Sill stored each memory (`stored=`), when known. The
-  heading says when ordinary recall also used the previous exchange,
-  which only Claude Code transcripts supply. A quoted phrase labels
-  every qualifying match, including memories already shown. The hook
-  keeps the ordinary excerpt if it shows the phrase's words. Otherwise
-  it makes room for them unless a name lookup takes priority. The parts
-  of a long message share a limit. Each row quotes the part, name or
-  phrase that prompted recall. A part with no row may still have memories.
-  If you raise the limit, longer rows can leave room for one fewer
-  memory near the output cap. The prompt hook keeps importance but
-  drops `score` from the assistant's context and your summary. The
-  write hook also drops `score`. Both combine results from searches
-  that use different scales.
+- **It's easier to see why a memory came up.** Your terminal summary
+  still shows each memory's age, such as “today”. The search score is
+  gone from the summary and from the memories your assistant sees when
+  you send a message or it writes a file. The searches use different
+  scales, so comparing those numbers could mislead you.
+
+  Your assistant still sees each memory's importance and now sees
+  the date Sill stored it, when known. In Claude Code it can tell
+  when the search also used the previous exchange. If you put a
+  title in quotes and Sill finds it in a long note, the assistant
+  sees the title intact. Sill also shows text around the words in
+  your question, so the assistant can see a decision recorded far
+  from the title.
+
+  For a long message, each result points back to the part, name or
+  phrase that prompted it. The heading gives one limit for the whole
+  message, so a topic with no result may still be worth searching
+  for. If you raise the limit, the extra detail can leave room for
+  fewer memories in the space the app allows.
 
 ### Fixed
 
+- **The short IDs in a recall block now work.** Your assistant can
+  pass them to `recall_by_id` or `recall_batch` to read whole memories.
+  Previously both tools rejected the IDs the prompt hook printed.
+  If a short ID matches several memories, Sill asks for more digits
+  or the full UUID. Changing or linking a memory still requires its
+  full UUID.
 - **Memory ages on Python 3.10.** The prompt hook now reads dates
   and shows relative ages even when PostgreSQL trims trailing zeros
   from fractional seconds.

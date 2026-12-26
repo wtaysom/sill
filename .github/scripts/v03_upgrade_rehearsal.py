@@ -11,6 +11,7 @@ Then the install is used. The prompt hook the installer wired is run as a
 process on that store, with the payload Claude Code sends and the payload
 Codex sends, for a set of ordinary messages (v03_hook_use.py says what that
 proves and when it fails). What the hook printed goes into the evidence.
+A fresh MCP client fetches memories by the short ids in that output.
 
 The memories are invented (v03_rehearsal_memories.jsonl). No person or
 place in them is real.
@@ -240,6 +241,38 @@ def script(path, cwd, env, evidence, name, temporary, timeout, *flags):
     return code, text, round(time.monotonic() - started, 1)
 
 
+def check_short_ids(probe, runs, by_prefix):
+    """Read back two ids as printed in the same block, against the original full text."""
+    for run in runs:
+        ids = list(dict.fromkeys(m["id"] for m in run["memories"]))[:2]
+        if len(ids) == 2:
+            break
+    else:
+        raise RuntimeError("no upgraded hook block printed two distinct memory ids")
+    require(all(mid in by_prefix for mid in ids), "a printed short id is not in the store")
+    absent = next(f"{n:08x}" for n in range(len(by_prefix) + 1) if f"{n:08x}" not in by_prefix)
+    one, both, error = probe("short-ids", [
+        dict(tool="recall_by_id", args=dict(memory_id=ids[0])),
+        dict(tool="recall_batch", args=dict(memory_ids=ids)),
+        dict(tool="recall_by_id", args=dict(memory_id=absent), expect_error=True),
+    ])["results"]
+
+    def identity(row):
+        require(isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("content"), str),
+                f"the short id lookup for {ids} returned no readable memory")
+        return row["id"], row["content"]
+
+    expected = [identity(by_prefix[mid]) for mid in ids]
+    require(identity(json.loads(one)) == expected[0], f"recall_by_id returned the wrong memory for {ids[0]}")
+    # recall_batch has no ordering guarantee.
+    batch = json.loads(both)
+    require(isinstance(batch, list) and sorted(map(identity, batch)) == sorted(expected),
+            f"recall_batch did not return both original memories for {ids}")
+    require(error == f"Error: No memory matches prefix {absent}. Check the id or pass the full UUID.",
+            f"recall_by_id did not explain the missing prefix {absent}: {error}")
+    return dict(run=run["name"], ids=ids, missing_prefix_error=error)
+
+
 async def mcp_calls(registry, calls, seconds):
     # Runs under the installed environment's Python, outside the checkout,
     # and starts the server exactly as the client entry names it.
@@ -259,7 +292,7 @@ async def mcp_calls(registry, calls, seconds):
                     result = await session.call_tool(call["tool"], call["args"])
                     require(not result.isError and len(result.content) == 1 and result.content[0].type == "text",
                             f"MCP {call['tool']} did not return a successful text result")
-                    require(not result.content[0].text.startswith("Error:"),
+                    require(call.get("expect_error") or not result.content[0].text.startswith("Error:"),
                             f"MCP {call['tool']}: {result.content[0].text}")
                     results.append(result.content[0].text)
                 return dict(server=init.serverInfo.name, version=init.serverInfo.version,
@@ -549,13 +582,14 @@ def rehearse(source, temporary, evidence, report):
 
         phase("use: the installed prompt hook, started as Claude Code and as Codex start it")
         # Grade against the original text, even if a later client changed the store.
-        by_prefix = {row["id"][:8]: row["content"] for row in before["memories"]}
-        by_prefix[made[:8]] = fresh
+        by_prefix = {row["id"][:8]: row for row in before["memories"]}
+        by_prefix[made[:8]] = dict(id=made, content=fresh)
         require(len(by_prefix) == len(before["memories"]) + 1,
                 "two memories share the eight characters the hook prints of an id")
         new_shown = hooks("upgraded")
         try:
-            ok, lines, outcome = hook_use.use(new_shown, messages, by_prefix.get)
+            contents = {prefix: row["content"] for prefix, row in by_prefix.items()}
+            ok, lines, outcome = hook_use.use(new_shown, messages, contents.get)
         finally:
             (evidence / "hook/shown.json").write_text(json.dumps(
                 old_shown.shown() + new_shown.shown(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -563,6 +597,9 @@ def rehearse(source, temporary, evidence, report):
         report["hook_use"] = outcome
         print(hook_use.summary(outcome["twins"], outcome["singles"], lines), flush=True)
         require(ok, "the hook's use did not pass: " + " ".join(line for line in lines if "NOT" in line or "FAILED" in line))
+
+        phase("a fresh MCP client reads memories by the short ids printed by the hook")
+        report["short_ids"] = check_short_ids(probe, new_shown.rows, by_prefix)
     finally:
         # Never remove resources. The runner tears down its own daemon.
         for service, name in CONTAINERS.items() if on_a_hosted_runner() else ():

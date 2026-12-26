@@ -242,13 +242,16 @@ Passage recall uses at most 12 passages and 24 store calls, four at a
 time, inside the same 15-second window a short prompt gets. The hook
 first shows up to two memories found by at least a third of the
 passages (at least two passages), then one per passage in turn. The
-heading gives the limit across passages (`SILL_RECALL_MAX_MEMORIES`,
-five by default). Quoted phrases can add more rows. A passage with
-no row here may still have memories in the store.
+heading gives the total for all passages combined (up to five rows by
+default, set by `SILL_RECALL_MAX_MEMORIES`). It counts any extra rows
+from quoted phrases separately. A passage with no row here may still
+have memories in the store.
 
 For a list of names, each matching name in the memory gets its own
-`on="..."` label. For other passages, `on="..."` quotes up to 60
-characters from the passage. The hook looks for the sentence that
+`on="..."` label. The hook ignores case and recognises some changes
+of ending, so “Pettifers” can match “Pettifer”. If it recognises no
+name, the label quotes the list. For other passages, `on="..."` quotes
+up to 60 characters from the passage. The hook looks for the sentence that
 shares the most distinct keywords with the displayed memory. It treats
 some English word forms alike, such as “invoice” and “invoices”.
 Ties go to the earliest sentence. If no keywords match or the choice
@@ -371,13 +374,27 @@ exchange if the heading mentions it. A phrase can appear alongside
 another label, including a passage from a long message. Each label
 shows up to 60 characters.
 
-For long memories, the hook keeps the ordinary excerpt around the
-message's or passage's keywords if it already shows the phrase's words.
-Otherwise it makes room for those words alongside the keyword window
-with the most matches. A memory added by the phrase lookup uses the
-phrase and the other keywords in its sentence. A separate name lookup
-keeps its own excerpt even if the memory also matches a phrase. Check
-the memory itself to see whether it answers the question.
+For a long memory labelled with a phrase, the hook starts with the
+opening and up to two stretches of text around keywords from your
+message. During passage recall it uses the keywords of the passage that
+found the memory, or the sentence containing the phrase if the phrase
+search alone found it.
+
+If the memory contains the phrase intact, the assistant sees it intact,
+even if the same words appear separately earlier on. Only when the
+words never occur together does the hook look for them separately.
+If the original selection misses the phrase, the hook makes room for
+it alongside the stretch with the most matching keywords. It also
+looks for a name if the row carries both labels. The selection fits
+in 406 characters, so several matches can leave little surrounding text.
+
+The assistant can read the full memory by passing the eight characters
+after `id=` to the MCP tool `recall_by_id`, or several such IDs to
+`recall_batch`. A prefix of at least eight hexadecimal digits must
+identify exactly one unarchived memory. If several match, pass more
+digits or the full UUID. If none match, check the ID. Both tools
+return the full UUID. Tools that change or link memories, including
+`forget`, `update_importance` and `connect`, require the full UUID.
 
 Inside the brackets, `stored=2026-12-26` gives the local date Sill
 stored the memory, when available. The original statement may be
