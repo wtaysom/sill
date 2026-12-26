@@ -170,3 +170,32 @@ jobs:
           name: v02-default-upgrade-evidence
           path: ${{ runner.temp }}/sill-v02-upgrade-evidence
           if-no-files-found: error
+
+  v03-upgrade:
+    name: v0.3.0 install upgraded in place (Linux amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The rehearsal clones this checkout and starts from the v0.3.0 tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The path a person on v0.3.0 takes: the README's install at the tag,
+      # forty memories stored through the MCP server, then this commit checked
+      # out in the same directory and ./upgrade.sh. Nothing upgraded a v0.3.0
+      # store before this job did.
+      - name: Required upgrade rehearsal from a v0.3.0 install with memories in it
+        run: python -I .github/scripts/v03_upgrade_rehearsal.py "${RUNNER_TEMP}/sill-v03-upgrade-evidence"
+      - name: Save installer, upgrade, MCP and container evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v03-upgrade-evidence
+          path: ${{ runner.temp }}/sill-v03-upgrade-evidence
+          if-no-files-found: error
