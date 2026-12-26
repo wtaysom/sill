@@ -220,7 +220,7 @@ step_mcp_wiring() {
 # ./upgrade.sh's job (it shows a diff and supports --force-hooks; see
 # upgrade.sh's own header), not this first-wiring step's. Shared by both
 # --scope project (per-project .codex/hooks.json) and --scope home
-# (~/.codex/hooks.json).
+# (~/.codex/hooks.json, or $CODEX_HOME/hooks.json when CODEX_HOME is set).
 _render_codex_hooks() {
   local template="$1" dst="$2" plugin_dir="$3" sill_py="$4" flags=()
   if [[ -f "$dst" ]]; then note "$dst already exists; leaving as-is (see ./upgrade.sh --hooks-for to refresh)"; return; fi
@@ -268,6 +268,17 @@ else:
 PY
 }
 
+# Codex reads hooks.json from CODEX_HOME when that is set. `sill connect codex`
+# resolves it the same way for config.toml (backend/client_config.py), so the
+# hooks and the server entry go to one directory.
+_codex_home() {
+  if [[ -z "${CODEX_HOME:-}" ]]; then
+    printf '%s\n' "$HOME/.codex"
+    return
+  fi
+  python3 -c 'import os; from pathlib import Path; print(Path(os.environ["CODEX_HOME"]).expanduser().absolute())'
+}
+
 # --- step 8: hook wiring, per --scope ------------------------------------------
 step_hook_wiring() {
   say "Step 9/10: hook wiring (scope: $SCOPE)"
@@ -278,7 +289,12 @@ step_hook_wiring() {
 
   if [[ "$SCOPE" == "home" ]]; then
     note "home scope: every prompt in every project will pay the recall hook's latency, and any project's work can reach this one store."
-    _render_codex_hooks "$template" "$HOME/.codex/hooks.json" "$plugin_dir" "$sill_py"
+    local codex_home
+    codex_home="$(_codex_home)"
+    if [[ "$codex_home" != "$HOME/.codex" ]]; then
+      note "CODEX_HOME is set: Codex hooks go to $codex_home/hooks.json"
+    fi
+    _render_codex_hooks "$template" "$codex_home/hooks.json" "$plugin_dir" "$sill_py"
     _merge_claude_hooks "$template" "$HOME/.claude/settings.json" "$plugin_dir" "$sill_py"
     _install_home_ambient_file "$plugin_dir"
   fi
@@ -325,6 +341,7 @@ step_banner() {
     To remove everything: ./uninstall.sh
     To wipe the db and re-seed: ./reset.sh
 EOF
+  sill_path_note
 }
 
 # --- main ---------------------------------------------------------------------

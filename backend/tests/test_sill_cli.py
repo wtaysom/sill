@@ -105,3 +105,28 @@ def test_passthrough_subcommands_still_forward_unknown_flags(passthrough_cmd, mo
     rc = sill_cli.main([passthrough_cmd, "--some-nested-flag", "value"])
     assert rc == 0
     assert seen["argv"] == ["--some-nested-flag", "value"]
+
+
+def test_db_psql_says_plainly_that_it_is_not_wired_and_what_to_run(capsys):
+    """v0.3.0's README listed `sill db psql` as a way to open a SQL shell. It has never been wired."""
+    assert sill_cli.main(["db", "psql"]) == 64
+    captured = capsys.readouterr()
+    assert captured.out == "" and "Traceback" not in captured.err
+    assert "not wired" in captured.err and "docker exec -it sill_db psql -U sill -d sill" in captured.err
+
+
+def test_the_readme_lists_no_terminal_command_that_is_not_wired():
+    """Every `sill ...` line in the README's command blocks names a subcommand that does something."""
+    import inspect
+    import re
+
+    readme = (BACKEND_ROOT.parent / "README.md").read_text(encoding="utf-8")
+    lines = [line.split("#")[0].split() for block in re.findall(r"```bash\n(.*?)```", readme, re.S)
+             for line in block.splitlines() if line.startswith("sill ")]
+    assert [words[1] for words in lines] == ["notice", "show"], "the README's terminal commands changed: check each"
+    for words in lines:
+        argv = ["00000000-0000-4000-8000-000000000000" if word.startswith("<") else word for word in words[1:]]
+        args, _ = sill_cli.build_parser().parse_known_args(argv)
+        assert "NotImplementedError" not in inspect.getsource(args.func), " ".join(words)
+    assert "docker exec -it sill_db psql -U sill -d sill" in readme and "sill db psql" not in readme
+    assert 'export PATH="$HOME/.local/bin:$PATH"' in readme

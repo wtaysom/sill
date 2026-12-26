@@ -236,6 +236,16 @@ def test_prompt_hook_exits_cleanly_at_json_decoder_limits(value, tmp_path):
     assert "Traceback" not in result.stderr
 
 
+def test_prompt_hook_rejects_deep_payload_before_session_activity(prompt_hook):
+    hook = prompt_hook.head()
+    hook.build_time_header = lambda *a, **kw: pytest.fail("advanced the session clock")
+    nested = None
+    for _ in range(128):
+        nested = {"child": nested}
+    payload = {"prompt": "Cedar meadow survey records", "session_id": "test-session", "cwd": nested}
+    assert prompt_hook.run(hook, payload) is None
+
+
 # ---------------------------------------------------------------------------
 # A payload field of the wrong type. `cwd` names the project, and the prompt
 # hook escaped it for SQL as text without checking that it was: a number there

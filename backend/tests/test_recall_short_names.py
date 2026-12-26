@@ -220,13 +220,15 @@ def test_a_name_few_memories_hold_takes_the_place_before_a_commoner_one():
     assert out[4]["name"] == "Hartwell"
 
 
-def test_a_row_both_found_moves_up_once_and_keeps_its_original_score():
+def test_a_row_both_found_moves_up_once_keeps_its_score_and_prints_the_name(prompt_hook):
     def words(name, context=""):
         return [_mem("vec1", matches=2, score=0.5)] if name == "Hartwell" else []
 
     out = core.fused_recall("Remember Hartwell and the blue clay.", fetch=six, limit=5, words=words)
     assert [row["id"] for row in out] == ["vec1", "vec0", "vec2", "vec3", "vec4"]
     assert out[0]["name"] == "Hartwell" and out[0]["score"] == 0.40
+    printed = prompt_hook.head().format_results(out, [], log_ids=False)
+    assert 'id=vec1 on="Hartwell"]' in printed.splitlines()[1]
 
 
 def test_the_ranking_bonus_lifts_a_third_place_match_past_both_leaders():
@@ -432,8 +434,9 @@ def test_the_hook_looks_a_name_up_and_says_which_name_brought_the_memory(prompt_
     assert "Ambrose Fenn fell out with the water bailiff" in rows[4]["content"]     # the excerpt shows the name
     printed = hook.format_results(rows, [], log_ids=False)
     assert 'on="Ambrose Fenn"' in printed
-    assert "(long message;" not in printed
-    assert "on= is the name or the phrase" in printed
+    assert printed.splitlines()[0] == (
+        "[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For unmarked rows, "
+        "ordinary recall uses this message.")
     names = lookups(asked)
     assert names and all("ILIKE" not in sql for sql, _ in names)
     # Each lookup has its own short wait inside the one retrieval window.
@@ -484,7 +487,7 @@ def test_a_failed_content_fetch_restores_the_row_a_name_displaced(prompt_hook, m
 def test_the_whole_hook_prints_the_name(prompt_hook, monkeypatch):
     hook = prompt_hook.head()
     stores(monkeypatch)
-    hook.__dict__.update(build_time_header=lambda sid, project, **kw: "[TIME] Thu 2026-12-24 12:00 CST",
+    hook.__dict__.update(track_session_time=lambda sid, project: None,
                          search_episodic_memory=lambda query: [])
     out = prompt_hook.run(hook, {"hook_event_name": "UserPromptSubmit", "prompt": PROMPT,
                                  "cwd": str(prompt_hook.log_dir.parent), "session_id": "names-test-session",

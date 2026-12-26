@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from _store import core
 import _store
+from scripts import bounded_json
 from _harness import hook_session_id, hook_session_path_key, own_words, typed_text
 from _recall_state import record_shown
 
@@ -165,16 +166,144 @@ def _passage_rows(prompt, deadline):
         return []
 
 
-def _snippet_terms(row, keywords, content=''):
-    """The words a memory is excerpted around: the name or phrase that brought it (whole
-    when the memory holds it so, else word by word), those of the passage it was recalled
-    for, or else the message's own keywords."""
-    name = row.get('name')
+def _question_window(hits, spans, length, near, width=140):
+    """Prefer unseen near words, unseen far words, then all near and all far.
+
+    A window first gains a word when its right edge reaches that word's
+    end. Test those positions in order so the earliest wins a tie.
+    """
+    shown = {word for a, b, word in hits if any(start <= a and b <= end for start, end in spans)}
+    best, most = None, (0, 0, 0, 0)
+    for (_, left), (right, _) in zip(spans, spans[1:] + [(length, length)]):
+        first = 0
+        for i, (a, b, _) in enumerate(hits):
+            if a < left:
+                first = i + 1
+                continue
+            if b > right:
+                break
+            start = max(left, b - width)
+            while first <= i and hits[first][0] < start:
+                first += 1
+            inside = {word for _, _, word in hits[first:i + 1]}
+            close, far = inside & near, inside - near
+            score = (len(close - shown), len(far - shown), len(close), len(far))
+            if score > most:
+                # Keep every counted word inside, with a third of the spare room before
+                # the first and the rest after the last: an answer often follows its words.
+                spare = width - (b - hits[first][0])
+                begin = max(left, hits[first][0] - spare // 3)
+                finish = min(begin + width, right)
+                best, most = (max(left, min(begin, finish - width)), finish), score
+    return best
+
+
+def _title_windows(flat, titles, name):
+    """Reserve the opening and any name window before placing the titles."""
+    spans = [(0, 120)]
+    name_match = None
+    name_windows = []
+    if name:
+        name_match = re.search(re.escape(name), flat, re.I)
+        if name_match and name_match.start() < 120 < name_match.end():
+            spans.append((name_match.start(), name_match.start() + 140))
+        else:
+            terms = [name] if name_match else name.split()
+            name_windows = core.focus_windows(flat, terms)[1:]
+            spans.append(name_windows[0])
+
+    for a, b in titles:
+        if any(start <= a and b <= end for start, end in spans):
+            continue
+        # Leave twice as much context after the title as before it.
+        start = min(a, max(120, a - (140 - (b - a)) // 3))
+        spans.append((start, min(len(flat), start + 140)))
+
+    if len(spans) == 2:
+        spans.extend(name_windows[1:])
+    if len(spans) <= 3:
+        return spans
+
+    # Several distant titles can exhaust both windows. Reserve the
+    # literal matches first, shortening the opening only if necessary.
+    matches = titles.copy()
+    room = 406 - sum(b - a + 3 for a, b in matches)
+    if name_match and len(name) + 3 < room:
+        matches.append(name_match.span())
+        room -= len(name) + 3
+    head = min(120, room)
+    margin = (room - head) // len(matches)
+    return [(0, head)] + [(max(0, a - margin // 3), b + margin - margin // 3) for a, b in matches]
+
+
+def _phrase_snippet(content, phrases, sentence="", name=None, neighbours=""):
+    """Show the opening, intact titles and the densest parts of the answer."""
+    flat = " ".join((content or "").split())
+    if len(flat) <= 400:
+        return flat
+
+    near = _hint_words(sentence)
+    far = _hint_words(neighbours) - near
+    titles, scattered = [], set()
+    for phrase in phrases:
+        words = _hint_words(phrase)
+        near -= words
+        far -= words
+        title = " ".join(phrase.split())
+        match = re.search(rf"(?<!\w){re.escape(title)}(?!\w)", flat, re.I)
+        if match:
+            titles.append(match.span())
+        else:
+            scattered.update(words)
+    near.update(scattered)
+
+    spans = _title_windows(flat, titles, name)
+    if len(spans) < 3:
+        # Use offsets in the original text. A window edge can cut a word
+        # in two, and a fragment must never score as a whole word.
+        question = near | far
+        forms = {word.casefold(): root for word in extract_keywords(flat, max_keywords=len(flat))
+                 if (root := _hint_word(word)) in question}
+        hits = [(m.start(), m.end(), word) for m in re.finditer(r"\b\w+(?:-+\w+)*\b", flat)
+                if (word := forms.get(m[0].casefold()))]
+        if not hits:
+            for a, b in core.focus_windows(flat, core.extract_keywords(sentence))[1:]:
+                if len(spans) < 3 and all(b <= start or a >= end for start, end in spans):
+                    spans.append((a, b))
+        while hits and len(spans) < 3:
+            # A stretch that holds a word of the phrase's own sentence comes before any that
+            # holds only words of the sentences beside it, and is placed by its own words.
+            # Measured: with the two ranks scored together, words from a neighbouring sentence
+            # took stretches from the sentence that asked, and the answer showed less often.
+            close = [hit for hit in hits if hit[2] in near]
+            window = (_question_window(close, sorted(spans), len(flat), near) if close else None) \
+                or _question_window([hit for hit in hits if hit[2] not in near], sorted(spans), len(flat), near)
+            if not window:
+                break
+            spans.append(window)
+        if len(spans) == 1:
+            return core.focus_snippet(flat, [])
+
+    # A title may straddle the opening or overlap another title.
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return " … ".join(flat[a:b] for a, b in merged)
+
+
+def _memory_snippet(content, keywords, name, phrases, passage, phrase_context=None, neighbours=""):
+    if phrases:
+        if passage:
+            neighbours += " " + passage
+        return _phrase_snippet(content, phrases, phrase_context or "", name, neighbours)
     if isinstance(name, str) and name.strip():
         whole = name.strip().lower() in re.sub(r"\s+", " ", content or "").lower()
-        return [name.strip()] if whole else name.split()
-    passage = row.get('passage_text')
-    return core.extract_keywords(passage) if passage else (keywords or [])
+        terms = [name.strip()] if whole else name.split()
+        return core.focus_snippet(content, terms)
+    return core.focus_snippet(content, core.extract_keywords(passage) if passage else (keywords or []))
 
 
 def _lookup(kind, deadline, literal=False):
@@ -196,7 +325,7 @@ def _lookup(kind, deadline, literal=False):
     return words
 
 
-def _with_quoted_phrases(rows, prompt, deadline):
+def _with_quoted_phrases(rows, prompt, deadline, labels, neighbours):
     """The rows, and after them what a phrase the person put in quotation marks points to.
 
     Only for a prompt a person typed, and only inside the retrieval window. Whatever
@@ -223,11 +352,13 @@ def _with_quoted_phrases(rows, prompt, deadline):
             return rows
         extra = recall_phrases.quoted_rows(
             body, _lookup('Quoted-phrase', deadline, literal=True),
-            shown=[row.get('id') for row in rows], lookups=QUOTED_LOOKUPS)
-        if extra:
-            log(f"Quoted phrases matched: {len({row['name'] for row in extra})}")
+            shown=[row.get('id') for row in rows], lookups=QUOTED_LOOKUPS,
+            labels=labels, neighbours=neighbours)
+        if labels:
+            log(f"Quoted phrases matched: {len({phrase for matches in labels.values() for phrase in matches})}")
         return rows + extra
     except Exception as exc:
+        labels.clear()
         log(f'Quoted-phrase lookup error: {type(exc).__name__}')
         return rows
 
@@ -252,6 +383,7 @@ def query_memories_vector(prompt, keywords=None):
         # opening would be two waits.
         deadline = min(_SUBPROCESS_DEADLINE-7, time.monotonic()+15)
         rows = []
+        previous = ""
         if len(prompt) > LONG_MESSAGE_CHARS and recall_passages is not None:
             rows = _passage_rows(prompt, deadline)
             if not rows and deadline - time.monotonic() < 1:
@@ -263,18 +395,23 @@ def query_memories_vector(prompt, keywords=None):
                 log('Passage recall found nothing; asking with the opening of the message')
         if rows:
             ordinary_rows = rows
+            keywords = None  # Each row uses the keywords of its own part.
         else:
             # Save the original ranking too. A name can displace its last row.
             ordinary_rows = []
-            rows = core.fused_recall(prompt, core.previous_turn(input_data.get('transcript_path', '')),
+            previous = core.previous_turn(input_data.get('transcript_path', ''))
+            rows = core.fused_recall(prompt, previous,
                 keywords=keywords, limit=MAX_MEMORIES, fast_min_similarity=FAST_MIN_SCORE,
                 deadline=deadline, words=_lookup('Name', deadline) if NAME_LOOKUPS else None,
                 name_lookups=NAME_LOOKUPS, common_names=COMMON_NAMES, log=log,
                 ordinary_rows=ordinary_rows)[:MAX_MEMORIES]
-            named = {row['name'] for row in rows if row.get('name')}
-            if named:
-                log(f"Names matched: {len(named)}")
-        rows = _with_quoted_phrases(rows, prompt, deadline)
+        # quoted_rows also puts its first phrase in 'name'. Remember which
+        # rows really had a name before the phrase lookup added any.
+        named = {row['id']: row['name'] for row in rows if row.get('name')}
+        if named:
+            log(f"Names matched: {len(set(named.values()))}")
+        phrase_labels, neighbours = {}, {}
+        rows = _with_quoted_phrases(rows, prompt, deadline, phrase_labels, neighbours)
     except core.RecallUnavailable:
         log('Recall store unavailable')
         return None
@@ -288,8 +425,26 @@ def query_memories_vector(prompt, keywords=None):
     results = []
     for row in rows:
         content = contents.get(row['id'], row['content'])
-        terms = _snippet_terms(row, keywords, content)
-        results.append(dict(row, content=core.focus_snippet(content, terms)))
+        # Keep phrase labels on restored ordinary previews too.
+        labels = phrase_labels.get(row['id'], {})
+        phrases = list(labels)
+        context = " ".join(dict.fromkeys(labels.values()))
+        adjacent = " ".join(dict.fromkeys(neighbours[phrase] for phrase in phrases))
+        name = named.get(row['id']) if row.get('name') else None
+        snippet = _memory_snippet(content, keywords, name, phrases, row.get('passage_text'), context, adjacent)
+        result = dict(row, content=snippet)
+        if previous:
+            result['used_previous'] = True
+        if row.get('is_name_list'):
+            # Keep literal matches too. A name such as May can be a stop word.
+            terms = _hint_words(content or "")
+            result['passage_names'] = [
+                word for word in row['passage_text'].split()
+                if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", content or "", re.I) or _hint_words(word) & terms
+            ]
+        if phrases:
+            result['phrases'] = phrases
+        results.append(result)
     return results
 
 
@@ -364,10 +519,55 @@ def search_episodic_memory(query: str) -> list[dict]:
         return []
 
 
-def _passage_hint(text: str, width: int = 60) -> str:
-    """The opening of the passage a memory was recalled for, fit for one line."""
+def _hint_word(word: str) -> str:
+    """Light English inflection matching for display only, never the search."""
+    word = word.casefold()
+    if len(word) > 3 and not word.endswith("ss"):
+        # Plurals can have another ending (evenings). Leave at least
+        # three letters, so ring and rings both keep the whole root.
+        word = word.removesuffix("s")
+        word = re.sub(r"(?<=...)(?:e?ing|ed|e)$", "", word)
+        if len(word) > 3:
+            word = re.sub(r"([bdgmnprt])\1$", r"\1", word)  # dropped
+            word = re.sub(r"y$", "i", word)                 # memory, memories
+    return word
+
+
+def _hint_words(text: str) -> set[str]:
+    return {_hint_word(word) for word in extract_keywords(text, max_keywords=len(text))}
+
+
+def _passage_hint(text: str, width: int = 60, *, content: str = "") -> str:
+    """One line from a passage or lookup. Prefer the earliest sentence sharing
+    the most distinct keywords with the displayed memory, else keep the opening."""
     flat = re.sub(r"\s+", " ", text or "").strip().replace('"', "'")
+    if content:
+        try:
+            terms = _hint_words(content)
+            best, most = flat, 0
+            for sentence in re.split(r"(?<=[.!?])\s+|(?<=[.!?]['”])\s+", flat):
+                shared = len(terms & _hint_words(sentence))
+                if shared > most:
+                    best, most = sentence, shared
+            flat = best
+        except Exception:
+            pass  # A failed hint must leave the opening and the rest of the block intact.
     return flat[:width] + ("…" if len(flat) > width else "")
+
+
+def _recall_heading(memories):
+    lookup = any(m.get('name') or m.get('phrases') for m in memories)
+    passages = sum(bool(m.get('passage_text')) for m in memories)
+    if passages:
+        # Only the passage rows share MAX_MEMORIES. Quoted phrases can add more.
+        extra = len(memories) - passages
+        rows = "row" if MAX_MEMORIES == 1 else "rows"
+        added = f", plus {extra} phrase match{'es' if extra != 1 else ''}" if extra else ""
+        return (f"[SPONTANEOUS RECALL] Up to {MAX_MEMORIES} {rows} total for this long message{added}. "
+                "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
+    source = "on= marks a name or phrase lookup. For unmarked rows, ordinary recall" if lookup else "Ordinary recall"
+    previous = " and the previous exchange" if any(m.get('used_previous') for m in memories) else ""
+    return f"[SPONTANEOUS RECALL] {source} uses this message{previous}."
 
 
 def format_results(memories: list[dict], conversations: list[dict], *, log_ids: bool = True) -> str:
@@ -380,17 +580,18 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
         if log_ids:     # fit_to_cap() formats to measure, and must not log what is not yet shown
             log(f"Recalled IDs: {ids}")
 
-        by_passage = any(mem.get('passage_text') for mem in memories)
-        by_name = any(mem.get('name') for mem in memories)
-        lines.append("[SPONTANEOUS RECALL] Relevant memories"
-                     + (" (long message; on= is the part, the name or the phrase each was recalled for):"
-                        if by_passage else
-                        " (on= is the name or the phrase a memory was looked up for):" if by_name else ":"))
+        lines.append(_recall_heading(memories))
         for i, mem in enumerate(memories, 1):
             content = mem['content'].replace('\n', ' ')
-            sim = f"{mem['score']:.4f}" if isinstance(mem.get('score'), (int,float)) else '?'
             imp = mem.get('importance', '?')
             mid = mem.get('id', '')[:8]
+            stored = ""
+            if isinstance(mem.get('created_at'), str):
+                try:
+                    date = parse_db_timestamp(mem['created_at']).astimezone().date()
+                    stored = f" stored={date.isoformat()}"
+                except (ValueError, OverflowError, OSError):
+                    pass
             # The address, when the memory has one: a recalled paraphrase can
             # drift from its source with every retelling, and re-reading the
             # source is the only correction. Advice to open the file is
@@ -399,11 +600,17 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
             ref = (mem.get('ref') or '').strip()
             src = f" src={ref}" if ref else ""
             src += "".join(f" {key}={mem[key]}" for key in ("speaker", "production", "source_store", "force") if mem.get(key))
-            if mem.get('name'):         # a name or a quoted phrase that brought the memory
-                src += f' on="{_passage_hint(mem["name"])}"'
+            labels = []
+            if mem.get('passage_names'):
+                labels.extend(_passage_hint(word) for word in mem['passage_names'])
             elif mem.get('passage_text'):
-                src += f' on="{_passage_hint(mem["passage_text"])}"'
-            lines.append(f"  {i}. [{mem['type']}, score={sim}, imp={imp}, id={mid}{src}] {content}")
+                # If no name could be identified, quote the list itself.
+                labels.append(_passage_hint(mem['passage_text'], content=content))
+            if mem.get('name'):
+                labels.append(_passage_hint(mem['name']))
+            labels.extend(_passage_hint(phrase) for phrase in mem.get('phrases', ()))
+            src += "".join(f' on="{label}"' for label in dict.fromkeys(labels))
+            lines.append(f"  {i}. [{mem['type']}, imp={imp}, id={mid}{stored}{src}] {content}")
 
     if conversations:
         lines.append("[CONVERSATION HISTORY] Related past discussions:")
@@ -447,9 +654,8 @@ def parse_db_timestamp(raw: str):
     """Parse a Postgres timestamptz into an aware datetime.
 
     psql renders these as `2026-08-06 18:25:21.164779+00` — a *two-digit*
-    offset, which `datetime.fromisoformat` did not accept until 3.11, below
-    this project's 3.10 floor. So normalize the offset to ±HH:MM before
-    parsing rather than relying on the interpreter's leniency.
+    offset and up to six fractional digits, with trailing zeros omitted.
+    Python 3.10 needs ±HH:MM and either three or six digits for a fraction.
 
     A timestamp with no offset at all is read as UTC: that is what the store
     holds, and guessing local time would silently reintroduce the very skew
@@ -465,6 +671,7 @@ def parse_db_timestamp(raw: str):
     m = re.match(r"^(?P<body>.*?)(?P<sign>[+-])(?P<hh>\d{2})$", text)
     if m:
         text = f"{m.group('body')}{m.group('sign')}{m.group('hh')}:00"
+    text = re.sub(r"\.(\d{1,5})(?=[+-]|$)", lambda m: "." + m[1].ljust(6, "0"), text)
     parsed = dt.fromisoformat(text)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
@@ -554,14 +761,15 @@ def typed_by_a_person(prompt) -> bool:
 
 def build_time_header(session_id: str, project: str, *, typed: bool = True,
                       transcript_path: str = "", prompt: str = "", prompt_id: str = "",
-                      now=None) -> str:
-    """A compact 1-line temporal header: wall-clock (for day/night legibility)
-    plus sequence/gap since the last typed message.
+                      now=None) -> tuple[str, str]:
+    """Return the assistant's context line and the person's terminal line.
+
+    Read the clock and advance the project row only once for both readers.
 
     The gap and the count are this session's own, read from its transcript
     (_session_clock). The session_activity row is one per project, and every
     prompt in the project used to overwrite it, so a task notice or another
-    session working in the same project reset "since your last message". Only
+    session working in the same project reset the gap between messages. Only
     a typed prompt advances the row now; it still answers "when was this
     project last worked in" for a session's first message, and stands in when
     the transcript cannot be read. A message sent while the assistant was
@@ -569,7 +777,7 @@ def build_time_header(session_id: str, project: str, *, typed: bool = True,
     when it was sent, and the header says how long ago that was.
     """
     now = (now or datetime.now()).astimezone()
-    clock = now.strftime("%a %Y-%m-%d %H:%M %Z")
+    clock = now.strftime("[TIME] %a %Y-%m-%d %H:%M %Z")
     own = None
     if session_clock is not None and transcript_path:
         try:
@@ -583,33 +791,45 @@ def build_time_header(session_id: str, project: str, *, typed: bool = True,
         sent_ago = max(0, int((now - sent).total_seconds()))
     if not typed:
         # A notice or another machine-written prompt: say so, and leave the clock alone.
-        if own_gap is not None:
-            return (f"[TIME] {clock} · not a typed message · {_humanize_gap(own_gap)} since the last "
-                    f"typed message (#{own_count} this session).")
-        return f"[TIME] {clock} · not a typed message."
+        notice = f"{clock} · not a typed message"
+        if own_gap is None:
+            return notice + ".", notice + "."
+        since = f"{notice} · {_humanize_gap(own_gap)} since the last"
+        number = f"(#{own_count} this session)."
+        return f"{since} typed user message {number}", f"{since} typed message {number}"
+
+    def in_session(count, gap):
+        duration = _humanize_gap(gap)
+        if sent_ago is not None and sent_ago >= 60:   # typed while the assistant was working
+            elapsed = f"sent {_humanize_gap(sent_ago)} ago, {duration} after"
+        else:
+            elapsed = f"{duration} since"
+        timing = f"#{count} this session · {elapsed}"
+        return (f"{clock} · typed user message {timing} the previous typed message.",
+                f"{clock} · msg {timing} your last message.")
+
     info = track_session_time(session_id, project)
     if own_gap is not None:
-        if sent_ago is not None and sent_ago >= 60:   # typed while the assistant was working
-            return (f"[TIME] {clock} · msg #{own_count + 1} this session · sent {_humanize_gap(sent_ago)} "
-                    f"ago, {_humanize_gap(own_gap)} after your last message.")
-        return (f"[TIME] {clock} · msg #{own_count + 1} this session · "
-                f"{_humanize_gap(own_gap)} since your last message.")
+        return in_session(own_count + 1, own_gap)
     projname = os.path.basename(project.rstrip('/')) if project else "?"
     if not info:
-        return f"[TIME] {clock}"
+        return clock, clock
     prev, gap, count = info["prev_session"], info["gap_seconds"], info["count"]
     if not prev or gap < 0:
-        return f"[TIME] {clock} · first exchange recorded for {projname}."
+        return (f"{clock} · first typed user message recorded for {projname}.",
+                f"{clock} · first exchange recorded for {projname}.")
     if prev == session_id:
-        return f"[TIME] {clock} · msg #{count} this session · {_humanize_gap(gap)} since your last message."
+        return in_session(count, gap)
     # session_id changed → a new session (a "waking"): report the across-gap.
     nudge = " — consider what may have changed upstream since." if gap >= 7200 else ""
-    return f"[TIME] {clock} · new session (msg #{count}) · last worked in {projname} {_humanize_gap(gap)} ago{nudge}"
+    last = f"in {projname} {_humanize_gap(gap)} ago{nudge}"
+    return (f"{clock} · new session (typed user message #{count}) · last typed user message {last}",
+            f"{clock} · new session (msg #{count}) · last worked {last}")
 
 
 # Main execution
 try:
-    input_data = json.load(sys.stdin)
+    input_data = bounded_json.load(sys.stdin)
 except (ValueError, RecursionError):
     sys.exit(0)
 if not isinstance(input_data, dict):
@@ -701,9 +921,10 @@ _own = own_words(prompt)
 _typed_prompt = typed_by_a_person(_own)
 _transcript = input_data.get("transcript_path")
 _prompt_id = input_data.get("prompt_id")
-time_header = build_time_header(_sid, _project, typed=_typed_prompt, prompt=prompt,
-                                transcript_path=_transcript if isinstance(_transcript, str) else "",
-                                prompt_id=_prompt_id if isinstance(_prompt_id, str) else "")
+time_header, tui_time = build_time_header(
+    _sid, _project, typed=_typed_prompt, prompt=prompt,
+    transcript_path=_transcript if isinstance(_transcript, str) else "",
+    prompt_id=_prompt_id if isinstance(_prompt_id, str) else "")
 # Recall is asked with what the person typed. An answer too short to ask with ("Yes, try
 # it") leaves the whole prompt to be asked as before, the app's note included: that note
 # is news of what the person just did.
@@ -713,7 +934,9 @@ if _asks_own:
 try:
     _store.selected_dsn()
 except Exception:
-    time_header += ' · [sill] Selected store unavailable; timing unchecked.'
+    warning = ' · [sill] Selected store unavailable; timing unchecked.'
+    time_header += warning
+    tui_time += warning
 
 
 def _read_pattern_carry_forward(session_id: str) -> str:
@@ -758,7 +981,7 @@ def _emit_header_and_exit():
     parts = [p for p in (_pattern_flag, time_header) if p]
     if parts:
         print(json.dumps({
-            "systemMessage": time_header,
+            "systemMessage": tui_time,
             "hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                    "additionalContext": "\n\n".join(parts)},
         }))
@@ -821,7 +1044,7 @@ if memories or conversations or time_header:
         context = f"{time_header}\n\n{context}" if context else time_header
 
     # Build detailed summary for TUI
-    tui_lines = [time_header] if time_header else []
+    tui_lines = [tui_time] if tui_time else []
     if store_memories is None:
         tui_lines.append(f"[sill] Store recall failed. See {LOG_FILE} for details.")
     if (memories or conversations) and not QUIET_TUI:
@@ -835,16 +1058,13 @@ if memories or conversations or time_header:
             if len(first_sent) > 100:
                 first_sent = first_sent[:97] + "..."
 
-            sim = f"{mem['score']:.4f}" if isinstance(mem.get('score'), (int,float)) else '?'
             mtype = mem.get('type', '?')[:4]  # sema, epis, proc, stra
-            mid = mem.get('id', '')[:8]
 
             # Age: how old is this memory?
             created = mem.get('created_at', '')
             age = ""
             if created:
                 try:
-                    from datetime import datetime as dt, timezone
                     created_date = parse_db_timestamp(created)
                     days = memory_age_days(created_date)
                     if days == 0:
@@ -860,8 +1080,8 @@ if memories or conversations or time_header:
                 except Exception:
                     age = ""
 
-            age_str = f", {age}" if age else ""
-            tui_lines.append(f"  {mtype} ({sim}{age_str}) {first_sent}")
+            age_str = f" ({age})" if age else ""
+            tui_lines.append(f"  {mtype}{age_str} {first_sent}")
 
     if conversations and not QUIET_TUI:
         for conv in conversations:

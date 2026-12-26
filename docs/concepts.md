@@ -297,7 +297,7 @@ The recommended pattern is **progressive recall**.
 ```python
 # MCP tool: mcp__sill__recall_preview
 {"query": "what do we know about attribution?", "limit": 10}
-# Returns: [{id, type, importance, snippet}, …]  ~100 chars each.
+# Each entry in previews includes an id, type, importance and short preview.
 ```
 
 This is cheap. You get the shape of the result set without spending
@@ -307,9 +307,16 @@ tokens on full content.
 
 ```python
 # MCP tool: mcp__sill__recall_batch
-{"ids": ["uuid-1", "uuid-3"]}
+{"memory_ids": ["a0000001", "b0000002"]}
 # Returns full memory rows for the IDs you actually want.
 ```
+
+For one memory, call `recall_by_id` with `memory_id`. Both MCP tools
+accept full UUIDs and the short IDs printed in a prompt's recall block.
+Use at least eight hexadecimal digits from the start of the UUID. If
+several unarchived memories match, supply more digits or the full UUID.
+Use the full UUID returned by either tool to change or link a memory.
+Tools such as `forget`, `update_importance` and `connect` require it.
 
 Selectively pulling 2 of 10 saves roughly 75% of the tokens versus
 calling full `recall`. Worst case (you end up wanting all 10) is

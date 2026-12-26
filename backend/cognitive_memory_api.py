@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import random
+import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -346,6 +347,33 @@ class CognitiveMemory:
                 GROUP BY speaker HAVING COUNT(*) >= $1 ORDER BY count DESC, speaker LIMIT $2""",
                 min_count, limit)
             return [(row["speaker"], int(row["count"])) for row in rows]
+
+    async def resolve_recall_id(self, value: str) -> UUID:
+        """Expand a short id for the two MCP fetch tools. Full ids need no lookup."""
+        text = value.strip() if isinstance(value, str) else ""
+        if len(text) >= 32:
+            try:
+                return UUID(text)
+            except ValueError:
+                pass
+        digits = text.replace("-", "")
+        low = UUID(digits.ljust(32, "0")) if re.fullmatch(r"[0-9a-fA-F]{8,31}", digits) else None
+        # A copied prefix may include any of the UUID's separators up to the cut.
+        if low is None or ("-" in text and not str(low).startswith(text.lower())):
+            raise ValueError(f"Invalid memory id {value!r}. Pass a full UUID or a unique prefix "
+                             "of at least 8 hexadecimal digits.")
+
+        # Inclusive bounds also work for an all-f prefix. Keep the indexed
+        # UUID column bare and stop as soon as ambiguity is established.
+        rows = await self._pool.fetch(
+            "SELECT id FROM memories WHERE id BETWEEN $1 AND $2 AND archived_at IS NULL LIMIT 2",
+            low, UUID(digits.ljust(32, "f")),
+        )
+        if not rows:
+            raise ValueError(f"No memory matches prefix {text}. Check the id or pass the full UUID.")
+        if len(rows) > 1:
+            raise ValueError(f"More than one memory matches prefix {text}. Pass a longer prefix or the full UUID.")
+        return rows[0]["id"]
 
     async def recall_by_id(self, memory_id: UUID) -> Memory | None:
         async with self._pool.acquire() as conn:

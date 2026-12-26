@@ -419,6 +419,169 @@ def test_edited_claude_hook_requires_force_for_metadata_and_instance(tmp_path):
     assert dst.read_text() != original
 
 
+def prompt_command(path):
+    data = json.loads(path.read_text())
+    command, = [h["command"] for entry in data["hooks"]["UserPromptSubmit"] for h in entry["hooks"]]
+    return command
+
+
+def with_settings(mod, dst, python, env_file, prefix):
+    """A file the installer wrote, with the prompt hook's command edited as docs/hooks.md says to."""
+    template, plugin = ROOT / "plugin/codex.hooks.json.template", ROOT / "plugin"
+    data = mod.render(template, plugin, python, env_file)
+    hook = data["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+    hook["command"] = prefix(hook["command"])
+    dst.write_text(json.dumps(data, indent=2) + "\n")
+    return template, plugin, hook["command"]
+
+
+DOCUMENTED = "env SILL_RECALL_QUIET=1 SILL_RECALL_MAX_MEMORIES=3 "
+
+
+@pytest.mark.parametrize("codex", [False, True])
+@pytest.mark.parametrize("prefix", [
+    lambda command: DOCUMENTED + command,                                   # in front, as the page says
+    lambda command: command.replace("env ", DOCUMENTED, 1),                 # inside the installer's own env
+])
+def test_settings_in_front_of_a_hook_command_are_not_an_edit(tmp_path, capsys, codex, prefix):
+    """docs/hooks.md tells people to prefix the command. That used to read as STALE at every upgrade."""
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    template, plugin, command = with_settings(mod, dst, "/venv/bin/python", "/instance/.env", prefix)
+    before = dst.read_bytes()
+    mod.refresh(template, dst, plugin, "/venv/bin/python", "/instance/.env", codex=codex)
+    out = capsys.readouterr().out
+    assert "already up to date" in out and "STALE" not in out
+    assert dst.read_bytes() == before and prompt_command(dst) == command
+
+
+@pytest.mark.parametrize("codex", [False, True])
+def test_a_forced_refresh_keeps_the_settings_in_front_of_a_hook_command(tmp_path, capsys, codex):
+    """--force-hooks wrote the plain command back, and the person's settings were gone."""
+    import shlex
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    template, plugin, command = with_settings(mod, dst, "/old/python", "/instance/.env",
+                                              lambda command: DOCUMENTED + command)
+    before = dst.read_text()
+    # Another interpreter is a change that waits for --force-hooks, as it did. The wait now says
+    # that the settings will survive it.
+    mod.refresh(template, dst, plugin, "/new/python", "/instance/.env", codex=codex)
+    out = capsys.readouterr().out
+    assert dst.read_text() == before and "STALE" in out
+    assert "--force-hooks keeps the settings in front of: spontaneous-recall.py" in out
+    mod.refresh(template, dst, plugin, "/new/python", "/instance/.env", codex=codex, force=True)
+    out = capsys.readouterr().out
+    assert shlex.split(prompt_command(dst)) == [
+        "env", "SILL_RECALL_QUIET=1", "SILL_RECALL_MAX_MEMORIES=3", "SILL_INSTANCE_ENV_FILE=/instance/.env",
+        "/new/python", str(plugin / "hooks/spontaneous-recall.py")]
+    assert "Kept the settings in front of: spontaneous-recall.py" in out
+    assert "SILL_RECALL_QUIET" not in out and "MAX_MEMORIES" not in out, "a setting can be a credential"
+    # Every other command is the template's own, and a second refresh finds nothing to do.
+    other = json.loads(dst.read_text())["hooks"]["Stop"][0]["hooks"][0]["command"]
+    assert shlex.split(other) == ["env", "SILL_INSTANCE_ENV_FILE=/instance/.env", "/new/python",
+                                  str(plugin / "hooks/response-patterns.py")]
+    mod.refresh(template, dst, plugin, "/new/python", "/instance/.env", codex=codex, force=True)
+    assert "already up to date" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("codex", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_forced_hook_refresh_preserves_shell_expansion_and_literal_settings(tmp_path, capsys, codex, nested):
+    """A dollar sign in double quotes expands. In single quotes it stays literal."""
+    import shlex
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    settings = r"""SILL_LOG_DIR="$HOME/hook logs" LITERAL='$HOME' ESCAPED=two\ words"""
+    env_file = "/example instance/.env"
+
+    def edit(command):
+        if nested:
+            return f"env {settings} {command}"
+        return command.replace("env ", f"env {settings} ", 1)
+
+    template, plugin, _ = with_settings(mod, dst, "/old/python", env_file, edit)
+    mod.refresh(template, dst, plugin, "/new env/python", env_file, codex=codex, force=True)
+    expected = shlex.join([f"SILL_INSTANCE_ENV_FILE={env_file}", "/new env/python",
+                           str(plugin / "hooks/spontaneous-recall.py")])
+    assert prompt_command(dst) == f"env {settings} {expected}"
+    assert "HOME" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("settings, kept", [
+    ('SILL_LOG_DIR="$HOME/logs"', 'SILL_LOG_DIR="$HOME/logs"'),
+    ("LITERAL='$HOME'", "LITERAL='$HOME'"),
+    (r"ESCAPED=two\ words", r"ESCAPED=two\ words"),
+    ("A=$(date +%s)", "'A=$(date'"),
+    ("A=`date +%s`", "'A=`date'"),
+    ("A=${X:-a b}", "'A=${X:-a'"),
+    ('A="$(dirname "$HOME/x y")"', "'A=$(dirname $HOME/x'"),
+    ("A=1;", "'A=1;'"),
+    ('A=1 B=$(printf %s "x y")', "A=1 'B=$(printf'"),
+    ("A=x#y", "A=x#y"),
+    ("A=~/logs", "A=~/logs"),
+    ("A=*.log", "A=*.log"),
+    ("A=$((1 + 2))", "'A=$((1'"),
+    ("A=\"a'b\"", "A=\"a'b\""),
+    ("A=1 && echo hi;", "A=1"),
+    ("A=)", "'A=)'"),  # shlex sees a whole assignment, but the shell rejects it.
+])
+def test_forced_hook_refresh_writes_shell_syntax_even_for_partial_settings(tmp_path, settings, kept):
+    import shlex
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    template, plugin, _ = with_settings(mod, dst, "/old/python", "/instance/.env",
+                                       lambda command: f"env {settings} {command}")
+    mod.refresh(template, dst, plugin, "/new/python", "/instance/.env", force=True)
+    command = prompt_command(dst)
+    subprocess.run(["/bin/sh", "-n", "-c", command], check=True)
+    script = shlex.quote(str(plugin / "hooks/spontaneous-recall.py"))
+    assert command == f"env {kept} SILL_INSTANCE_ENV_FILE=/instance/.env /new/python {script}"
+
+
+def test_forced_hook_refresh_leaves_file_intact_if_even_quoted_command_is_invalid(tmp_path, capsys):
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    template, plugin, _ = with_settings(mod, dst, "/old/python", "/instance/.env",
+                                       lambda command: "env A=private\0value " + command)
+    before = dst.read_bytes()
+    with pytest.raises(ValueError, match="hook command") as error:
+        mod.refresh(template, dst, plugin, "/new/python", "/instance/.env", force=True)
+    assert dst.read_bytes() == before
+    assert "private" not in str(error.value) + "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize("edit, target, kept", [
+    (lambda command: DOCUMENTED + command, "/new/instance.env", True),                  # names another store
+    (lambda command: DOCUMENTED + command + " --verbose", "/old/instance.env", True),   # says more after the script
+    (lambda command: "env -i SILL_RECALL_QUIET=1 " + command, "/old/instance.env", False),  # an option to env
+])
+def test_a_command_edited_beyond_its_settings_still_waits_for_force(tmp_path, capsys, edit, target, kept):
+    """Settings in front are kept. Another instance, words after the script, or an option to `env`
+    (which is not read: what follows it is not taken for settings) is an edit, as before."""
+    import shlex
+    mod = hooks_module()
+    dst = tmp_path / "settings.json"
+    template, plugin, _ = with_settings(mod, dst, "/venv/bin/python", "/old/instance.env", edit)
+    before = dst.read_text()
+    mod.refresh(template, dst, plugin, "/venv/bin/python", target)
+    assert dst.read_text() == before and "use --force-hooks" in capsys.readouterr().out
+    mod.refresh(template, dst, plugin, "/venv/bin/python", target, force=True)
+    words = shlex.split(prompt_command(dst))
+    assert words[-3:] == [f"SILL_INSTANCE_ENV_FILE={target}", "/venv/bin/python",
+                          str(plugin / "hooks/spontaneous-recall.py")]
+    assert words[:-3] == (["env", "SILL_RECALL_QUIET=1", "SILL_RECALL_MAX_MEMORIES=3"] if kept else ["env"])
+
+
+def test_the_settings_of_a_command_are_read_through_both_env_layers():
+    mod = hooks_module()
+    assert mod.own_settings("env A=1 env SILL_INSTANCE_ENV_FILE=/x/.env B='two words' /py /hooks/h.py") == (
+        ["A=1", "B='two words'"], "/x/.env", ["/py", "/hooks/h.py"])
+    assert mod.own_settings("python3 /hooks/h.py") == ([], None, ["python3", "/hooks/h.py"])
+    assert mod.own_settings("env SILL_INSTANCE_ENV_FILE=/a env SILL_INSTANCE_ENV_FILE=/b /py h.py")[1] == "/b"
+    assert mod.own_settings("env -u HOME A=1 /py h.py") == ([], None, ["-u", "HOME", "A=1", "/py", "h.py"])
+
+
 def test_hooks_only_never_invokes_docker(upgrade):
     project = upgrade[0] / "hook target"
     project.mkdir()

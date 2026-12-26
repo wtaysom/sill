@@ -68,6 +68,7 @@ def run_install(args, home, extra_env=None, timeout=60):
     believe the invocation cannot reach a real step (none in this file do
     this without --dry-run)."""
     env = {**os.environ, "HOME": str(home)}
+    env.pop("CODEX_HOME", None)     # whoever runs the suite may have one set
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", str(INSTALL_SH), *args],
@@ -84,13 +85,15 @@ def run_upgrade(args, extra_env=None, timeout=60):
     )
 
 
-def source_and_call(shell_body, home, timeout=30):
+def source_and_call(shell_body, home, timeout=30, extra_env=None):
     """Source install.sh (guarded main, so nothing auto-runs) and execute
     shell_body, with HOME pointed at a tmp path. Lets tests call install.sh's
     real helper functions directly without running the full 10-step
     pipeline (which would build docker images, etc.)."""
     script = f'set -euo pipefail\nsource "{INSTALL_SH}"\n{shell_body}\n'
     env = {**os.environ, "HOME": str(home)}
+    env.pop("CODEX_HOME", None)
+    env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", script], capture_output=True, text=True, env=env, timeout=timeout,
     )
@@ -326,6 +329,114 @@ def test_home_scope_claude_merge_is_idempotent_and_preserves_other_content(tmp_p
     assert any("my-own-hook.py" in c for c in commands)
     matching = [c for c in commands if "response-patterns.py" in c]
     assert len(matching) == 1, "merge should be idempotent, not duplicate on a second run"
+
+
+# --- --scope home puts Codex's hooks where Codex reads them ----------------------
+
+def test_dry_run_home_scope_follows_codex_home(tmp_path):
+    """Hooks went to ~/.codex/hooks.json whatever CODEX_HOME said, while `sill connect codex`
+    registered the server in $CODEX_HOME/config.toml: hooks in a directory Codex does not read."""
+    home = tmp_path / "home"
+    home.mkdir()
+    codex_home = tmp_path / "codex elsewhere"
+    r = run_install(["--dry-run", "--scope", "home"], home=home, extra_env={"CODEX_HOME": str(codex_home)})
+    assert r.returncode == 0, r.stderr
+    assert f"{codex_home}/hooks.json" in r.stdout and "CODEX_HOME is set" in r.stdout
+    assert f"{home}/.codex/hooks.json" not in r.stdout
+    assert f"{home}/.claude/settings.json" in r.stdout
+
+
+def test_home_scope_writes_codex_hooks_beside_the_config_codex_reads(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    codex_home = tmp_path / "codex elsewhere"
+    r = source_and_call('SCOPE=home\nstep_hook_wiring\n', home=home, extra_env={"CODEX_HOME": str(codex_home)})
+    assert r.returncode == 0, r.stderr
+    hooks = codex_home / "hooks.json"
+    assert "spontaneous-recall.py" in hooks.read_text()
+    assert not (home / ".codex").exists()
+    assert (home / ".claude/settings.json").is_file() and (home / ".claude/CLAUDE.md").is_file()
+    # The same directory `sill connect codex` writes the server entry to.
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+    import client_config
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    assert client_config.client_config_path("codex").parent == hooks.parent
+
+
+def test_home_scope_without_codex_home_still_uses_the_default_directory(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    for extra in ({}, {"CODEX_HOME": ""}):
+        r = source_and_call('SCOPE=home\nstep_hook_wiring\n', home=home, extra_env=extra)
+        assert r.returncode == 0, r.stderr
+        assert (home / ".codex/hooks.json").is_file() and "CODEX_HOME is set" not in r.stdout
+
+
+def test_a_relative_or_tilde_codex_home_resolves_as_the_registration_does(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    r = source_and_call('cd "$HOME"\n_codex_home\nCODEX_HOME="~/dot codex" _codex_home\n', home=home,
+                        extra_env={"CODEX_HOME": "relative/codex"})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == [str(home / "relative/codex"), str(home / "dot codex")]
+
+
+# --- the installer says when its commands are not on PATH -------------------------
+
+def linked_commands(home):
+    local_bin = home / ".local/bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "sill").symlink_to(home / ".local/share/sill-venv/bin/sill")
+    return local_bin
+
+
+def test_the_banner_says_when_the_commands_folder_is_not_on_path(tmp_path):
+    """The README's `sill notice --help` answered `command not found` on a Mac, and nothing said why."""
+    home = tmp_path / "home"
+    home.mkdir()
+    local_bin = linked_commands(home)
+    r = source_and_call('PATH="/usr/bin:/bin" step_banner\n', home=home)
+    assert r.returncode == 0, r.stderr
+    note, = [line for line in r.stdout.splitlines() if "is not on your PATH" in line]
+    assert str(local_bin) in note and 'export PATH="$HOME/.local/bin:$PATH"' in note
+    assert r.stdout.index("Sill is installed.") < r.stdout.index(note)
+
+
+def test_no_path_note_when_the_folder_is_on_path_or_holds_no_command(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    r = source_and_call('PATH="/usr/bin:/bin" sill_path_note\n', home=home)       # nothing linked there
+    assert r.returncode == 0 and r.stdout == ""
+    local_bin = linked_commands(home)
+    for path in (f"{local_bin}:/usr/bin:/bin", f"/usr/bin:{local_bin}:/bin", f"/usr/bin:/bin:{local_bin}"):
+        r = source_and_call(f'PATH="{path}" sill_path_note\n', home=home)
+        assert r.returncode == 0 and r.stdout == "", path
+    r = source_and_call('PATH="/usr/bin:/bin" DRY_RUN=1 step_banner\n', home=home)
+    assert r.returncode == 0 and "is not on your PATH" not in r.stdout
+
+
+# --- upgrade.sh keeps the settings docs/hooks.md tells people to add ----------------
+
+def test_upgrade_keeps_settings_put_in_front_of_a_hook_command(tmp_path):
+    """Through the real script: a prefixed command is up to date, and --force-hooks does not strip it."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    assert run_upgrade(["--hooks-for", str(project), "--hooks-only"]).returncode == 0
+    prefix = "env SILL_RECALL_QUIET=1 SILL_RECALL_MAX_MEMORIES=3 "
+    edited = {}
+    for path in (project / ".claude/settings.local.json", project / ".codex/hooks.json"):
+        data = json.loads(path.read_text())
+        hook = data["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        hook["command"] = prefix + hook["command"]
+        path.write_text(json.dumps(data, indent=2) + "\n")
+        edited[path] = path.read_text()
+    for flags in ([], ["--force-hooks"]):
+        r = run_upgrade(["--hooks-for", str(project), "--hooks-only", *flags])
+        assert r.returncode == 0, r.stderr
+        assert "stale" not in r.stdout.lower() and r.stdout.lower().count("up to date") == 2
+        for path, text in edited.items():
+            assert path.read_text() == text
 
 
 # --- plugin/claude.home.md.template itself -------------------------------------

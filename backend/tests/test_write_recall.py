@@ -60,7 +60,9 @@ def test_write_recall_matches_only_supported_written_text(callback):
     assert len(calls) == 1 and len(calls[0][0]) == 1500
     assert calls[0][2]['limit'] == 10
     assert len(exposed) == 3
-    assert 'score=0.0164' in out['hookSpecificOutput']['additionalContext']
+    context = out['hookSpecificOutput']['additionalContext']
+    assert 'score=' not in context
+    assert [line.split(', id=')[1].split(',')[0] for line in context.splitlines()[1:]] == exposed
 
 
 def test_multifile_patch_has_at_most_three_fresh_rows_and_keeps_per_file_scope(callback):
@@ -159,7 +161,7 @@ runpy.run_path(sys.argv[1]+'/write-recall.py',run_name='__main__')
     joined='\n'.join(outputs)
     assert all(joined.count(r['id']) == 1 for r in ROWS)
     assert len((tmp_path/'queries').read_text().splitlines()) == 4
-    assert all(text.count('score=') <= 3 for text in outputs)
+    assert all(text.count(', id=') <= 3 for text in outputs)
 
 
 def test_state_capacity_stops_new_paths_without_forgetting_shown_ids(tmp_path,monkeypatch):
@@ -203,6 +205,18 @@ def test_registration_renders_write_callback_with_installed_interpreter():
     assert groups[0]['hooks'][0]['command'] == '/fixture/venv/bin/python /fixture/plugin/hooks/write-recall.py'
 
 
+def test_short_write_example_uses_installed_python_and_skips_recall(callback):
+    import shlex
+    section = (HOOKS.parents[1] / 'docs/hooks.md').read_text().split('## write-recall\n', 1)[1]
+    example = section.split('```bash\n', 1)[1].split('```', 1)[0]
+    assert 'source scripts/install_common.sh && sill_backend_bin_dir' in example
+    assert '| "$sill_bin_dir/python" plugin/hooks/write-recall.py' in example
+    payload = shlex.split(example.split("printf '%s' ", 1)[1])[0]
+    run, calls, exposed = callback
+    assert run(json.loads(payload)) is None
+    assert not calls and not exposed
+
+
 def test_invalid_filesystem_path_is_a_malformed_event(callback):
     run,calls,exposed=callback
     assert run(event(file_path='bad\x00name.md',content=TEXT)) is None
@@ -221,7 +235,7 @@ def test_healthy_zero_consumes_path_but_accounting_failure_does_not_duplicate_co
     monkeypatch.setattr(core,'record_exposure',failed)
     out=run(event(file_path='second.md',content=TEXT))
     assert 'private DSN' not in json.dumps(out)
-    assert out['hookSpecificOutput']['additionalContext'].count('score=') == 3
+    assert out['hookSpecificOutput']['additionalContext'].count(', id=') == 3
     assert run(event(file_path='second.md',content=TEXT)) is None
 
 

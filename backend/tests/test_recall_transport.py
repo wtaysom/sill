@@ -40,6 +40,15 @@ def test_malformed_rows_raise(core, monkeypatch, wire):
         core.recall_rows('fast', 'test')
 
 
+def test_deep_metadata_makes_an_otherwise_valid_row_unreadable(core):
+    nested = None
+    for _ in range(64):
+        nested = {"items": [nested]}
+    row = dict(id="x", type="semantic", content="Survey records", score=0.5, production=nested)
+    with pytest.raises(core.RecallUnavailable):
+        core.parse_memory_rows(json.dumps(row))
+
+
 def test_selected_invalid_never_falls_back(core, monkeypatch):
     monkeypatch.setenv('SILL_INSTANCE_ENV_FILE', 'relative.env')
     monkeypatch.setattr(core.subprocess, 'run', lambda *a, **k: pytest.fail('fallback attempted'))

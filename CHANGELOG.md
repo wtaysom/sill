@@ -27,15 +27,51 @@ All notable changes to Sill are recorded here. Format loosely follows
   one person's memories and one embedding model. Their effectiveness
   elsewhere is unknown. See [Hooks](docs/hooks.md#spontaneous-recall).
 
+### Changed
+
+- **It's easier to see why a memory came up.** Your terminal summary
+  still shows each memory's age, such as “today”. The search score is
+  gone from the summary and from the memories your assistant sees when
+  you send a message or it writes a file. The searches use different
+  scales, so comparing those numbers could mislead you.
+
+  Your assistant still sees each memory's importance and now sees
+  the date Sill stored it, when known. In Claude Code it can tell
+  when the search also used the previous exchange. If you put a
+  title in quotes and Sill finds it in a long note, the assistant
+  sees the title intact. Sill also shows text around the words in
+  your question, so the assistant can see a decision recorded far
+  from the title.
+
+  For a long message, each result points back to the part, name or
+  phrase that prompted it. The heading gives one limit for the whole
+  message, so a topic with no result may still be worth searching
+  for. If you raise the limit, the extra detail can leave room for
+  fewer memories in the space the app allows.
+
 ### Fixed
 
+- **The short IDs in a recall block now work.** Your assistant can
+  pass them to `recall_by_id` or `recall_batch` to read whole memories.
+  Previously both tools rejected the IDs the prompt hook printed.
+  If a short ID matches several memories, Sill asks for more digits
+  or the full UUID. Changing or linking a memory still requires its
+  full UUID.
+- **Memory ages on Python 3.10.** The prompt hook now reads dates
+  and shows relative ages even when PostgreSQL trims trailing zeros
+  from fractional seconds.
 - **The prompt hook handles an invalid working directory.** If
   `CLAUDE_PROJECT_DIR` is unset and the prompt supplies a non-string
   `cwd`, the hook now uses its own working directory instead of
   crashing. No harness is known to send such a payload.
+- **JSON nesting has the same limit on every Python version.** Beat
+  receipts, prompt payloads and recall rows allow up to 128 levels of
+  objects and arrays, counting the outermost as one. Beyond that depth,
+  audits leave receipt evidence unchecked, the prompt hook exits quietly
+  and recall rejects the affected query result.
 - **Malformed input no longer interrupts a prompt.** The hook exits
-  quietly if a payload exceeds the JSON decoder's nesting or integer
-  limits. It skips transcript text blocks whose text isn't a string.
+  quietly if a payload exceeds the JSON decoder's integer limit. It
+  skips transcript text blocks whose text isn't a string.
 - **Recall survives a failed fetch of full memory text.** The hook
   restores the ordinary previews or, if there were none, keeps the
   name and phrase previews. A Unicode line separator inside a memory
@@ -50,7 +86,7 @@ All notable changes to Sill are recorded here. Format loosely follows
   out the embedder, but a query is cut to 1,000 characters before it is
   embedded, so it protected nothing. A typed long message is now split into
   your own remarks and what you quoted or pasted, and recalled for passage
-  by passage. Each memory shown says which part it was recalled for. A long
+  by passage. Each passage result says which part it was recalled for. A long
   prompt nobody typed still gets the time header alone. The passage design
   was rated blind on 24 long messages from one person, and on nobody
   else's, through that installation's retrieval functions, which differ
@@ -59,6 +95,9 @@ All notable changes to Sill are recorded here. Format loosely follows
   message count came from one database row per project that every prompt
   overwrote, so a background task notice or another session in the same
   project reset them. They are now read from the session's own transcript.
+  Your terminal keeps `msg #2 this session · 7h 14m since your last message.`
+  The assistant sees `typed user message #2 this session · 7h 14m since
+  the previous typed message.`
   A prompt nobody typed says so and leaves the clock alone. A message sent
   while the assistant was working is measured from when it was sent. Notes
   the Claude desktop app puts in front of your message are set aside:
@@ -71,6 +110,34 @@ All notable changes to Sill are recorded here. Format loosely follows
   log.** A timeout or a non-zero exit logged the command or its output,
   which can hold the query. Failures are now logged by kind. The log is
   created readable by its owner only, and an existing one is narrowed.
+- **Settings in front of a hook command survive an upgrade.**
+  [Hooks](docs/hooks.md#spontaneous-recall) tells you to set recall
+  options by putting them in front of the hook command, as
+  `env SILL_RECALL_QUIET=1 ...`. `./upgrade.sh --hooks-for` then reported
+  that command as edited at every upgrade, and `--force-hooks` wrote the
+  plain command back without your settings. Such settings are no longer
+  counted as an edit, and a refresh carries them over. A command that
+  names another instance or interpreter, or has words after the script,
+  still waits for `--force-hooks`.
+- **`--scope home` follows `CODEX_HOME`.** The installer wrote Codex's
+  hooks to `~/.codex/hooks.json` whatever `CODEX_HOME` said, while the
+  server entry went to `$CODEX_HOME/config.toml`. With `CODEX_HOME` set,
+  the hooks were in a directory Codex does not read. They now go to
+  `$CODEX_HOME/hooks.json`. If you installed that way, move the file
+  there.
+- **The installer says when `sill` is not on your `PATH`.** Without pipx
+  the commands are linked into `~/.local/bin`, which a Mac's default
+  `PATH` leaves out, so the README's `sill notice --help` answered
+  `command not found`. The installer's last line now says so and gives
+  the line to add to your shell profile. The README says it too.
+- **The README no longer lists `sill db psql`.** That command was never
+  wired: it printed one line and exited with status 64. The README now
+  gives the `docker exec` command that opens a SQL shell on the store,
+  and `sill db psql` prints the same command.
+- **[Hooks](docs/hooks.md#write-recall) describes `write-recall`.** The
+  page said Sill ships fourteen hooks and did not name the fifteenth,
+  which the default wiring has installed in every project with hooks
+  since v0.3.0.
 
 ## v0.3.0 — 2026-11-15
 

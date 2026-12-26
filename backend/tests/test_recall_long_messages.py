@@ -15,6 +15,7 @@ again, not just tested again.
 No database and no subprocess: see the prompt_hook fixture in conftest.py.
 """
 import json
+import re
 import stat
 import subprocess
 import threading
@@ -72,7 +73,7 @@ def run_hook(prompt_hook, prompt, stubs=None, sid="long-message-test-session", w
     hook = prompt_hook.head()
     calls = []
     hook.__dict__.update(
-        build_time_header=lambda sid, project, **kw: TIME_HEADER,
+        build_time_header=lambda sid, project, **kw: (TIME_HEADER, TIME_HEADER),
         query_memories_vector=lambda prompt, keywords=None: calls.append("sill") or [dict(ROW)],
         search_episodic_memory=lambda query: calls.append("history") or [],
     )
@@ -454,6 +455,46 @@ def test_a_names_passage_is_asked_of_full_text_only_and_counts_only_where_the_wo
     assert ("fast", "Marguerite Tobias Hereford") not in calls
 
 
+def test_a_names_passage_labels_only_the_names_in_the_memory(prompt_hook, monkeypatch):
+    hook = prompt_hook.head()
+    hook.input_data = {}
+    names = "Marguerite Tobias Hereford"
+    note = "Tobias sent the receipt to Marguerite. The nursery was in Herefordshire."
+
+    def fetch(fn, query, *args, **kwargs):
+        return [dict(ROW, source="fts", content="A preview.")] if query == names else []
+
+    monkeypatch.setattr(core, "recall_rows", fetch)
+    monkeypatch.setattr(core, "full_contents", lambda *args, **kwargs: {ROW["id"]: note})
+    rows = hook.query_memories_vector(NAMED * 10)
+    heading, line, _ = hook.format_results(rows, [], log_ids=False).splitlines()
+    assert "on= quotes the part, name or phrase" in heading
+    assert line.endswith(f'on="Marguerite" on="Tobias"] {note}') and 'on="Hereford' not in line
+
+
+@pytest.mark.parametrize("note, labels", [
+    ("Thursdays and Mondays suit the Pettifers best. The Sorrels and the Marrables come on Friday.",
+     ['Thursday', 'Pettifer', 'Monday', 'Sorrel', 'Marrable']),
+    ("The PETTIFERS come on thursdays.", ['Thursday', 'Pettifer']),
+    ("A letter from MARRABLE.", ['Marrable']),
+    ("The boiler was serviced in September.", ['Thursday Pettifer Monday Sorrel Marrable']),
+])
+def test_names_passage_matches_word_forms_or_quotes_the_list(prompt_hook, monkeypatch, note, labels):
+    hook = prompt_hook.head()
+    names = "Thursday Pettifer Monday Sorrel Marrable"
+    routed(hook, monkeypatch, [dict(ROW, is_name_list=True, passage_text=names, content=note)])
+    rows = hook.query_memories_vector(LONG_TYPED)
+    line = hook.format_results(rows, [], log_ids=False).splitlines()[1]
+    assert re.findall(r' on="([^"]*)"', line) == labels
+
+
+def test_a_name_that_is_also_a_stop_word_still_matches_in_another_case(prompt_hook, monkeypatch):
+    hook = prompt_hook.head()
+    routed(hook, monkeypatch, [dict(ROW, is_name_list=True, passage_text="May Pettifer", content="Ask MAY.")])
+    rows = hook.query_memories_vector(LONG_TYPED)
+    assert 'on="May"] Ask MAY.' in hook.format_results(rows, [], log_ids=False)
+
+
 # --- the hook: routing, what is printed, what is kept ---------------------------------------
 
 PASSAGE_ROW = dict(ROW, passage=1, passage_text='You said the "ledgers" were burned — They were sold to a dealer '
@@ -540,19 +581,94 @@ def test_a_memory_count_of_zero_skips_store_recall_for_a_long_message_too(prompt
     assert calls == []
 
 
-def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook):
+def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook, monkeypatch):
+    monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "3")
     out = prompt_hook.head().format_results([dict(PASSAGE_ROW)], [])
-    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories "
-                          "(long message; on= is the part, the name or the phrase each was recalled for):")
+    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] Up to 3 rows total for this long message. "
+                                   "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
     hint = PASSAGE_ROW["passage_text"].replace('"', "'")[:60]      # one line: sixty characters, quotes made safe
     assert hint == "You said the 'ledgers' were burned — They were sold to a dea"
     assert f' on="{hint}…"]' in out
     assert "harbour board stopped paying" in out
 
 
-def test_a_memory_recalled_the_old_way_prints_as_before(prompt_hook):
-    out = prompt_hook.head().format_results([dict(ROW)], [])
-    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories:\n")
+def test_the_label_follows_the_memory_to_a_later_sentence_of_its_part(prompt_hook):
+    part = ('What did the band cost the couple? The cash box is empty. '
+            'Who signs the "harbour" board\nledgers? The harbour board ledgers are missing.')
+    out = prompt_hook.head().format_results([dict(ROW, passage_text=part)], [], log_ids=False)
+    assert """on="Who signs the 'harbour' board ledgers?"]""" in out
+    assert "band cost" not in out
+
+
+def test_a_limit_of_one_is_one_row(prompt_hook, monkeypatch):
+    monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "1")
+    out = prompt_hook.head().format_results([PASSAGE_ROW], [], log_ids=False)
+    assert "Up to 1 row total for this long message." in out
+
+
+@pytest.mark.parametrize("sentence, content", [
+    ("Which invoices are unpaid?", "Every invoice over 250 pounds is countersigned by a churchwarden."),
+    ("Was the boiler serviced?", "The annual service costs 185 pounds."),
+    ("What did the service cost?", "The boiler was serviced in September."),
+])
+def test_word_endings_do_not_hide_the_matching_sentence(prompt_hook, sentence, content):
+    row = dict(ROW, passage_text="How many bells are there? " + sentence, content=content)
+    assert f'on="{sentence}"' in prompt_hook.head().format_results([row], [], log_ids=False)
+
+
+def test_hint_word_pairs_keep_short_roots_and_match_common_endings(prompt_hook):
+    words = prompt_hook.head()._hint_words
+    for pair in ("day days", "key keys", "ask asked", "invoice invoices", "service serviced",
+                 "service servicing", "agree agreed", "agree agreeing", "pie pies", "pass passed",
+                 "ring rings", "bed beds", "memory memories", "name named", "drop dropped",
+                 "drop dropping", "evening evenings", "meeting meetings"):
+        a, b = pair.split()
+        assert words(a) and words(a) == words(b), pair
+    for word in ("gas", "bus", "mass", "glass", "ring", "seed"):
+        assert words(word) == {word}
+
+
+@pytest.mark.parametrize("where", ["memory", "sentence"])
+def test_labels_use_shared_keywords_beyond_the_first_eight(prompt_hook, where):
+    prefix = "oak elm ash yew fir pine cedar birch "
+    sentence = (prefix if where == "sentence" else "") + "invoices?"
+    content = (prefix if where == "memory" else "") + "invoices"
+    row = dict(ROW, passage_text="How many bells? " + sentence, content=content)
+    assert f'on="{sentence}"' in prompt_hook.head().format_results([row], [], log_ids=False)
+
+
+def test_a_fault_choosing_the_sentence_keeps_the_opening_and_the_block(prompt_hook):
+    hook = prompt_hook.head()
+    part = "How many bells? Which invoices are unpaid?"
+    row = dict(ROW, passage_text=part, content="Unpaid invoices are kept in the drawer.")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("cannot choose a sentence")
+
+    hook.extract_keywords = broken
+    kept, _ = hook.fit_to_cap([row], [])
+    assert f'on="{part}"] {row["content"]}' in hook.format_results(kept, [], log_ids=False)
+
+
+def test_no_shared_content_words_leaves_the_opening_as_the_hint(prompt_hook):
+    part = "Where are the keys? The clerk stopped by."
+    out = prompt_hook.head().format_results([dict(ROW, content="The board met by moonlight.", passage_text=part)],
+                                            [], log_ids=False)
+    assert f'on="{part}"]' in out
+
+
+@pytest.mark.parametrize("previous", ["", "The crossing leaves at noon."])
+def test_ordinary_heading_names_only_the_inputs_used(prompt_hook, monkeypatch, previous):
+    hook = prompt_hook.head()
+    hook.input_data = {}
+    asked = []
+    monkeypatch.setattr(core, "previous_turn", lambda _: previous)
+    monkeypatch.setattr(core, "fused_recall", lambda text, prev, **kw: asked.append(prev) or [dict(ROW)])
+    rows = hook.query_memories_vector("When does the ferry sail?")
+    assert asked == [previous]
+    out = hook.format_results(rows, [])
+    suffix = " and the previous exchange" if previous else ""
+    assert out.splitlines()[0] == f"[SPONTANEOUS RECALL] Ordinary recall uses this message{suffix}."
     assert "on=" not in out
 
 
@@ -813,7 +929,7 @@ def test_a_hung_store_costs_a_long_message_one_wait_and_is_reported(prompt_hook,
 
     monkeypatch.setattr(core, "recall_rows", hung)
     monkeypatch.setattr(core, "fused_recall", second_ask)
-    hook.build_time_header = lambda sid, project, **kw: TIME_HEADER
+    hook.build_time_header = lambda sid, project, **kw: (TIME_HEADER, TIME_HEADER)
     hook.search_episodic_memory = lambda query: []
     out = prompt_hook.run(hook, payload_for(prompt_hook, LONG_TYPED))
     assert asked and clock[0] == 1015.0

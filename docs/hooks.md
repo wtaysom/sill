@@ -1,8 +1,8 @@
 # Hooks
 
-Sill ships fourteen hooks under `plugin/hooks/`. They fall into five groups:
+Sill ships fifteen hooks under `plugin/hooks/`. They fall into five groups:
 
-- **Recall** — `spontaneous-recall`.
+- **Recall** — `spontaneous-recall`, `write-recall`.
 - **Discipline checks** — `track-reuse`, `track-verification`,
   `attribution-check`, `check-agreement`, `check-corrections`,
   `response-patterns`, `state-language-check`.
@@ -11,7 +11,7 @@ Sill ships fourteen hooks under `plugin/hooks/`. They fall into five groups:
 - **Materialization** — `precompact-snapshot`, `goodnight-checkpoint`.
 - **Session continuity** — `clear-handoff`.
 
-Eleven of the fourteen are non-blocking: they emit `systemMessage` /
+Twelve of the fifteen are non-blocking: they emit `systemMessage` /
 `additionalContext` advice but never abort a tool call. The three
 exceptions are the whole Guards group — `shell-idiom-guard`,
 `stored-slot-guard`, `tool-type-witness` — which return
@@ -86,13 +86,16 @@ instead of string-matching a Claude-only tool name:
 ```bash
 grep -l "_harness" plugin/hooks/*.py
 # -> attribution-check.py, response-patterns.py, shell-idiom-guard.py,
-#    state-language-check.py, stored-slot-guard.py, tool-type-witness.py,
-#    track-reuse.py
+#    spontaneous-recall.py, state-language-check.py, stored-slot-guard.py,
+#    tool-type-witness.py, track-reuse.py, write-recall.py
+#    (and the modules they share: _recall_passages.py, _recall_phrases.py,
+#    _recall_state.py, _session_clock.py)
 ```
 
 | Hook | Event | Default-wired | Harnesses |
 |---|---|:---:|---|
 | `spontaneous-recall` | UserPromptSubmit | yes | Claude Code + Codex. Recall reads `prompt`, a field neither harness's payload is known to diverge on (the *inject* slot in `docs/adapters.md`; that compatibility is inferred, not independently confirmed against a live Codex sample). The `[TIME]` header also reads `transcript_path` and `prompt_id` when the payload carries them, and both transcript schemas; without a transcript it falls back to the per-project row. |
+| `write-recall` | PostToolUse | yes | Claude Code + Codex. Harness-normalized — `_harness.written_files` reads Claude's `Write`/`Edit`/`MultiEdit` and Codex's `apply_patch` alike, file by file. It needs a session id in the payload; both harnesses send one. |
 | `track-reuse` | Stop | yes | Claude Code + Codex. Harness-normalized — `_harness.join_mcp_name` fixes the unseparated Codex transcript join (`mcp__sillrecall_batch` → `mcp__sill__recall_batch`). |
 | `attribution-check` | PreToolUse | yes | Claude Code + Codex. Harness-normalized (F2 shell/MCP branch); F1 (beat-citation check) is dormant on a fresh install regardless of harness. |
 | `state-language-check` | PreToolUse | yes | Claude Code + Codex. Harness-normalized; also fixes a real bug where the `apply_patch` branch read `tool_input["command"]` (shell's key) instead of `"input"` (the patch body's actual key) — it never extracted anything on Codex even though `apply_patch` was already in its matcher. |
@@ -113,7 +116,8 @@ Confirm default-template membership yourself:
 grep -oE "hooks/[a-zA-Z-]+\.py" plugin/codex.hooks.json.template | sort -u
 # -> attribution-check.py, clear-handoff.py, response-patterns.py,
 #    shell-idiom-guard.py, spontaneous-recall.py, state-language-check.py,
-#    stored-slot-guard.py, tool-type-witness.py, track-reuse.py  (9 of 14)
+#    stored-slot-guard.py, tool-type-witness.py, track-reuse.py,
+#    write-recall.py  (10 of 15)
 ```
 
 See `docs/adapters.md` for the four-slot contract these harness claims are
@@ -129,7 +133,7 @@ the conformance suite does and doesn't prove.
 pulls conversation snippets from `episodic-memory`, injecting the
 results as `additionalContext`. Every genuine prompt — including a
 short one that skips recall itself — also gets a one-line `[TIME]`
-header (wall-clock, plus the gap since your last message), and a
+header (local time, typed user message count and gap when known), and a
 headless/detached-beat gate silences the whole hook for
 non-interactive `--print` invocations. A typed message over 2,000
 characters is split into passages for recall. See *Long messages*
@@ -188,6 +192,24 @@ in the Claude Code settings or Codex `hooks.json` where it is registered.
 Codex may ask you to approve the edited command again. Compose reads
 `backend/.env` for the backend. The hook does not load that file.
 
+An upgrade keeps settings written this way. `./upgrade.sh --hooks-for`
+does not count them as an edit of the command, and `--force-hooks`
+carries them over to the command it writes. Before this was fixed, every
+upgrade reported such a command as changed and `--force-hooks` wrote it
+back without the settings. The settings must follow `env` directly: an
+option to `env` in front of them, such as `-i`, is not read, and what
+follows it is not kept.
+
+**Ordinary recall.** The hook searches with the opening of your
+message and its keywords. When it can read the previous exchange, it
+also searches with the end of the assistant's last reply and the
+message you sent before that reply. A memory can therefore turn up
+for a topic you didn't mention this time. The hook can read that
+exchange from a Claude Code transcript. The heading mentions the
+previous exchange only when the hook used it. On the first message
+and in Codex, ordinary recall uses just this message. The clock can
+count messages in both transcript formats.
+
 **Long messages.** A typed prompt over 2,000 characters is recalled
 for passage by passage (`plugin/hooks/_recall_passages.py`). Earlier
 versions skipped recall for any prompt that long. The message is split
@@ -219,11 +241,28 @@ into what you wrote and what you quoted or pasted:
 Passage recall uses at most 12 passages and 24 store calls, four at a
 time, inside the same 15-second window a short prompt gets. The hook
 first shows up to two memories found by at least a third of the
-passages (at least two passages), then one per passage in turn. Each
-is tagged `on="..."` with the opening of the passage that found it.
-`SILL_RECALL_MAX_MEMORIES` and
-`SILL_RECALL_MIN_SIMILARITY` apply as they do to a short prompt. If the
-passages find nothing, the opening of the message is asked the old way.
+passages (at least two passages), then one per passage in turn. The
+heading gives the total for all passages combined (up to five rows by
+default, set by `SILL_RECALL_MAX_MEMORIES`). It counts any extra rows
+from quoted phrases separately. A passage with no row here may still
+have memories in the store.
+
+For a list of names, each matching name in the memory gets its own
+`on="..."` label. The hook ignores case and recognises some changes
+of ending, so “Pettifers” can match “Pettifer”. If it recognises no
+name, the label quotes the list. For other passages, `on="..."` quotes
+up to 60 characters from the passage. The hook looks for the sentence that
+shares the most distinct keywords with the displayed memory. It treats
+some English word forms alike, such as “invoice” and “invoices”.
+Ties go to the earliest sentence. If no keywords match or the choice
+fails, the label shows the opening of the passage. The search still
+uses the passage, which can span more than one topic.
+
+`SILL_RECALL_MIN_SIMILARITY` applies as it does to a short prompt. If the
+passages find nothing and time remains, the hook tries ordinary recall
+with the message's opening and its keywords. In Claude Code this
+second search can also use the previous exchange.
+
 A long prompt nobody typed, such as a task notification or a workflow
 report, still gets the header alone. The optional conversation search
 is asked with the first 2,000 characters of what you typed.
@@ -322,17 +361,62 @@ similarity to the surrounding sentence.
 
 If more than five memories match a phrase, the hook skips it. With one
 or two matches, it considers all of them. With three to five, it
-considers only the closest. It discards matches already selected or
-with cosine similarity below 0.27. The hook appends up to three memories
-across all phrases. If the output is too long, it removes these
+considers only the closest. It discards matches with cosine similarity
+below 0.27. A qualifying memory already selected gets the phrase label
+in place. Only new rows count toward the three memories the hook can
+append across all phrases. If the output is too long, it removes these
 additions first.
 
-**Reading the results.** The `on="..."` label shows up to 60 characters
-of the name or phrase that matched. A memory added by a separate search
-shows its cosine similarity as `score`. A memory in the ordinary ranking
-that also matches a name keeps its original score. Fast recall uses a
-blended score and hybrid recall uses rank fusion, so the numbers aren't
-directly comparable.
+**Reading the results.** The assistant sees `on="..."` for a name or
+phrase lookup, even when ordinary recall also found the memory. In an
+ordinary recall block, an unmarked row may relate to the previous
+exchange if the heading mentions it. A phrase can appear alongside
+another label, including a passage from a long message. Each label
+shows up to 60 characters.
+
+For a memory longer than 400 characters with a phrase label, the
+assistant sees the opening 120 characters and up to two stretches
+of 140 characters each. A phrase in the opening leaves both stretches
+free. If it first appears later, one stretch starts a little before
+it to show what follows. A name on the same row keeps its excerpt,
+which can take both stretches when the title is in the opening.
+Several titles can leave less room for the opening and surrounding
+text. The whole excerpt fits in 406 characters.
+
+Only the sentence where you quoted the phrase guides the phrase lookup.
+For the excerpt, its keywords count as near. The hook leaves out the
+phrase's own words unless they never appear together in the memory.
+Your question may come just before or after that sentence. The hook
+counts other keywords from those two neighbouring sentences in your
+own words as far. If a part of a long message also found the memory,
+its other keywords count as far too.
+
+Each time there's room for another stretch, the hook looks first at
+stretches that hold a near word. It picks the one with the most near
+words the excerpt hasn't shown yet, then the most near words in all,
+then the earliest. The opening and every stretch already chosen count
+as shown. Far words get a stretch only when no stretch that is left
+holds a near word, and they are counted the same way. Each word counts
+once per stretch, with “settle” and “settled” counting as the same word.
+Most of the spare room goes after the matching words, where the answer
+often follows. If neither kind of word matches, the hook uses the
+ordinary excerpt for the sentence with the phrase. The assistant sees
+the pieces in reading order.
+
+The assistant can read the full memory by passing the eight characters
+after `id=` to the MCP tool `recall_by_id`, or several such IDs to
+`recall_batch`. A prefix of at least eight hexadecimal digits must
+identify exactly one unarchived memory. If several match, pass more
+digits or the full UUID. If none match, check the ID. Both tools
+return the full UUID. Tools that change or link memories, including
+`forget`, `update_importance` and `connect`, require the full UUID.
+
+Inside the brackets, `stored=2026-12-26` gives the local date Sill
+stored the memory, when available. The original statement may be
+older. `imp=` gives the memory's importance. The summary you see
+uses relative ages, such as `epis (today)`. Both displays omit search
+scores because fast recall, hybrid recall and separate lookups use
+different scales.
 
 **Timeouts and failures.** The ordinary memory searches and both kinds
 of lookup share a 15-second retrieval budget. Each additional search
@@ -345,9 +429,10 @@ the hook continues with the other results. It logs `Name lookup could
 not complete` or `Quoted-phrase lookup could not complete`. If fetching
 the full text fails, the hook logs `Full content fetch failed` and
 shows the ordinary recall previews in their original order, including
-any result a name displaced. If ordinary recall found nothing, it
-shows the previews from name and phrase searches instead. The log
-says which previews it used.
+any result a name displaced. Phrase labels stay on matching previews,
+even if the words lie beyond the preview. If ordinary recall found
+nothing, the hook shows the previews from name and phrase searches
+instead. The log says which previews it used.
 
 **Cost.** A message with no eligible names or phrases triggers no
 additional searches. At a limit of one memory, the hook skips name
@@ -382,9 +467,20 @@ The similarity thresholds are fixed. Changing
 doesn't adjust them. In a smaller store, more names are likely to
 fall below the 20-memory cutoff.
 
-**The `[TIME]` header.** `msg #N this session · <gap> since your last
-message` counts the messages you typed in this session and nothing
-else. It is read from the session's own transcript
+**The `[TIME]` header.** Your terminal summary (`systemMessage`) and
+the assistant's context (`additionalContext`) show the same local
+time, count and gap. Only messages you typed count. After the clock,
+the wording depends on who reads it.
+
+| Prompt | Your terminal | Assistant's context |
+|---|---|---|
+| In this session | `msg #2 this session · 7h 14m since your last message.` | `typed user message #2 this session · 7h 14m since the previous typed message.` |
+| Queued while the assistant was working | `msg #2 this session · sent 1m 58s ago, 1m 1s after your last message.` | `typed user message #2 this session · sent 1m 58s ago, 1m 1s after the previous typed message.` |
+| First recorded in a project | `first exchange recorded for garden.` | `first typed user message recorded for garden.` |
+| New session | `new session (msg #1) · last worked in garden 1h 30m ago` | `new session (typed user message #1) · last typed user message in garden 1h 30m ago` |
+| Task notice | `not a typed message · 10m 45s since the last typed message (#2 this session).` | `not a typed message · 10m 45s since the last typed user message (#2 this session).` |
+
+The hook reads the count and gap from the session's own transcript
 (`plugin/hooks/_session_clock.py`), found through the `transcript_path`
 the harness hands the hook. A `prompt_id`, when the harness gives one,
 tells the prompt's own transcript entry from an earlier message with
@@ -392,16 +488,18 @@ the same words. Earlier versions read one `session_activity` row per
 project that every prompt overwrote, so a background task notice or a
 second session in the same project reset the gap and the count.
 
-- A prompt nobody typed gets `not a typed message · <gap> since the
-  last typed message (#N this session)` and does not advance the row.
-- A message sent while the assistant was working is measured from when
-  you sent it: `sent 1m 58s ago, 1m 1s after your last message`.
-- A session's first message still reads the row: `new session (msg #1)
-  · last worked in <project> <gap> ago`.
+- A prompt nobody typed leaves the row alone. Without a known gap,
+  both lines end with `not a typed message.`
+- For a queued message the gap ends when you sent it. After a minute
+  in the queue, both lines also say how long ago you sent it.
+- A session's first message reads the project row. After a break of
+  two hours or more between sessions, both lines add
+  `— consider what may have changed upstream since.`
 - Without a readable transcript the row answers as before. Claude Code
   documents `transcript_path` for every hook event. Whether Codex
   passes one to `UserPromptSubmit` is not confirmed in this repository,
-  so a Codex session may get the row.
+  so a Codex session may get the row. If neither source can supply
+  timing for a typed message, both readers get just the clock.
 
 **What counts as typed.** A prompt is taken as typed unless it opens
 with `<` or `System:`, or is the desktop app's request for a suggested
@@ -453,6 +551,73 @@ printf '%s' '{"prompt": "What did we decide about the migration lane last week?"
   | SILL_DETACHED_BEAT=1 python3 plugin/hooks/spontaneous-recall.py
 echo "exit: $?"
 # -> exit: 0, no stdout — the gate fires before any DB call.
+```
+
+---
+
+## write-recall
+
+**What it does:** After the assistant writes or edits a file, recalls
+memories that bear on the text it just wrote and injects up to three of
+them as `additionalContext`. A memory about the thing being written
+arrives while it is being written, not at the next prompt.
+
+One callback recalls for one file: the first path in the tool call that
+has not been recalled for in this session and that had at least 80
+characters added. Recall is asked with the first 1,500 of those
+characters. Only memories not already shown in this session, by this hook
+or by `spontaneous-recall`, are shown. A path is recalled for once in a
+session; if the store could not answer, the path can be tried again.
+
+The hook skips a path with a component named `logs`, `data`, `.git`,
+`node_modules`, `.venv` or `memory-backups`, and a file ending `.log`,
+`.jsonl`, `.csv`, `.sqlite` or `.db`.
+
+The context reads `[WRITE RECALL] Context for <path>:` followed by one
+line for each memory with its type, full id and source details.
+The hook combines fast and hybrid results and omits their scores
+because the two searches use different scales.
+When the store cannot answer it reads `[sill] Write recall unavailable;
+this path can be retried.`
+
+**When it fires:** `PostToolUse` matching
+`Write|Edit|MultiEdit|apply_patch` (`apply_patch` is Codex's write tool;
+a multi-file patch is read file by file through `_harness.py`). Timeout:
+30s. The hook's own deadline is 25 seconds.
+
+It is silent for a detached or headless call (the same gate as
+`spontaneous-recall`), for a payload with no session id, and when
+`SILL_WRITE_RECALL=0`.
+
+**Env vars:**
+
+- `SILL_WRITE_RECALL` (default on) — set to `0` to turn the hook off.
+- `SILL_RECALL_MIN_SIMILARITY` (default `0.25`) — the same floor
+  `spontaneous-recall` uses.
+- `SILL_LOG_DIR` (default `/tmp`) — where the session's record of shown
+  memories and recalled paths lives (`recall-state-<session>.json`,
+  `recall-sidecar-<session>.jsonl`), shared with `spontaneous-recall`
+  and read by `track-reuse`.
+- `SILL_DETACHED_BEAT`, `SILL_INTERACTIVE`, `SILL_HEADLESS_TOOL` — the
+  headless gate.
+
+`docs/extending.md` ("Prompt and write recall") has the time budget, the
+session state files and their limits.
+
+**How to disable:** set `SILL_WRITE_RECALL=0`, or remove the
+`PostToolUse` entry whose command is `write-recall.py`.
+
+**Canned test** (no DB needed). Run this from the checkout root. The
+installer's helper finds the Python environment installed by pipx or
+the fallback virtual environment. The hook imports its dependencies
+before checking how much text was written.
+
+```bash
+sill_bin_dir="$(bash -c 'source scripts/install_common.sh && sill_backend_bin_dir')" &&
+printf '%s' '{"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Write", "tool_input": {"file_path": "/tmp/note.md", "content": "A short note."}}' \
+  | "$sill_bin_dir/python" plugin/hooks/write-recall.py
+echo "exit: $?"
+# -> exit: 0, no stdout: fewer than 80 characters were written, so nothing is asked.
 ```
 
 ---
@@ -1124,7 +1289,8 @@ When you ran `./install.sh --scope project --hooks-for /path/to/project`
 
 `--scope home` (`./install.sh --scope home`) is the other option:
 hooks go into `~/.claude/settings.json` and `~/.codex/hooks.json`
-instead of a per-project file, plus an ambient instructions file at
+(`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set, the directory Codex
+reads) instead of a per-project file, plus an ambient instructions file at
 `~/.claude/CLAUDE.md`, so every session in every directory carries the
 Sill background instead of just wired projects. See `README.md`'s
 "Install scope" section for the tradeoff.

@@ -68,7 +68,7 @@ def main():
                     lines = [f'[WRITE RECALL] Context for {path}:']
                     for row in fresh:
                         metadata = ', '.join(f'{k}={row[k]}' for k in ('ref','source_store','speaker','production','force') if row.get(k))
-                        lines.append(f"[{row['type']}, score={row['score']:.4f}, id={row['id']}" + (', '+metadata if metadata else '') + '] '+row['content'])
+                        lines.append(f"[{row['type']}, id={row['id']}" + (', '+metadata if metadata else '') + '] '+row['content'])
                     output('\n'.join(lines))
             fresh = finish_path(sid, str(path), owner, rows, emit)
             if fresh:

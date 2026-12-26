@@ -1,11 +1,10 @@
 """A phrase you put in quotation marks, looked up by itself.
 
 A few words in double quotation marks are often a name for something already
-in the store: the title of a note, a handle two people have agreed on. Recall
-asks with the whole message, where such a phrase is a few words among many, and
-can come back without the one or two memories that hold it. So each phrase is
-also asked alone, and what it finds is shown after recall's own rows, marked
-with the phrase. Nothing recall chose is moved or dropped for it.
+in the store: the title of a note, a handle two people have agreed on. Among
+many other words, the phrase can be easy to miss. So each phrase is
+also asked alone. Its matches are marked with the phrase where they already
+appear, and any new ones follow recall's own rows.
 
 A phrase: a pair of double quotation marks (straight or curly) in the person's
 own words, holding two to six words and 6 to 90 characters, with no sentence
@@ -18,13 +17,13 @@ just after a letter or digit makes straight pairs ambiguous. Curly pairs stay in
 
 What a phrase may bring: nothing when more than five memories hold it (it is
 ordinary speech); both memories when one or two hold it, otherwise the nearest
-to the sentence the phrase sits in; nothing further than cosine 0.27 from that
-sentence, and nothing already shown. Three memories at most for one message.
+to the sentence the phrase sits in. The minimum cosine similarity to that
+sentence is 0.27. The phrases of one message may add at most three memories.
 
 These numbers were set on one person's store with one embedding model, on
 little evidence: one message that went wrong and a handful of turns tried
-afterwards. They have not been rated on anyone else's store. The lookup only
-adds rows, so what a wrong number costs is noise.
+afterwards. They have not been rated on anyone else's store. A poor threshold
+can add an irrelevant row or label an existing one misleadingly.
 
 This is selection, so it lives with the hook; the lookup itself is
 recall_core.word_rows. Importing this module does nothing.
@@ -110,9 +109,11 @@ def _own_runs(text) -> list[str]:
     return runs
 
 
-def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, str]]:
+def extract_quoted_phrases(text, limit: int = QUOTED_CALLS, *,
+                           neighbours: dict[str, str] | None = None) -> list[tuple[str, str]]:
     """(phrase, the sentence it sits in) for the phrases in the person's own words,
-    in message order, at most `limit`."""
+    in message order, at most `limit`. Keep the adjacent sentences of the same
+    run in `neighbours` for the excerpt only."""
     if not isinstance(text, str) or not text.strip() or limit <= 0:
         return []
     out: list[tuple[str, str]] = []
@@ -132,26 +133,37 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
             ends = [m.end() for m in _SENTENCE_END_RE.finditer(own, 0, opened)]
             start = ends[-1] if ends else 0
             # The last full stop may be just inside the closing quotation mark.
-            after = _SENTENCE_END_RE.search(own, closed - 2)
-            stop = after.end() if after else len(own)
+            end = _SENTENCE_END_RE.search(own, closed - 2)
+            stop = end.end() if end else len(own)
+            if neighbours is not None:
+                previous = ends[-2] if len(ends) > 1 else 0
+                following = _SENTENCE_END_RE.search(own, stop)
+                before = own[previous:start].strip()
+                after = own[stop:following.end() if following else len(own)].strip()
+                neighbours[phrase] = f"{before} {after}".strip()
             out.append((phrase, own[max(start, opened - 400):min(stop, closed + 400)].strip()))
             if len(out) >= limit:
                 return out
     return out
 
 
-def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = QUOTED_CALLS) -> list[dict]:
-    """The memories the quoted phrases of a message point to, for showing after recall's own.
+def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = QUOTED_CALLS,
+                *, labels: dict[str, dict[str, str]] | None = None,
+                neighbours: dict[str, str] | None = None) -> list[dict]:
+    """Return additions only. For each memory id, `labels` maps each qualifying
+    phrase to its sentence, even on rows already shown or after the last addition.
+    `neighbours` maps each phrase to the sentences either side of it for display.
 
     Each phrase is looked up alone with `words(phrase, context=sentence)`: in
     production recall_core.word_rows with `literal`, bound to the hook's
     retrieval deadline. The gate is the one in this module's docstring. Each row
-    carries `name`: the phrase. A lookup that raises or answers junk brings
+    carries `name` (the phrase) and `phrase_context` (its sentence).
+    A lookup that raises or answers junk brings
     nothing for its phrase and costs the others nothing.
     """
     if not callable(words):
         return []
-    looks = extract_quoted_phrases(text, min(lookups, QUOTED_CALLS))
+    looks = extract_quoted_phrases(text, min(lookups, QUOTED_CALLS), neighbours=neighbours)
     if not looks:
         return []
 
@@ -165,11 +177,15 @@ def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = 
         found = list(pool.map(look, looks))
     seen = {mid for mid in shown if isinstance(mid, str)}
     out: list[dict] = []
-    for (phrase, _), rows in zip(looks, found):
+    for (phrase, sentence), rows in zip(looks, found):
         if not rows or rows[0]["matches"] > QUOTED_KEY:
             continue
         for row in rows[:2 if rows[0]["matches"] <= 2 else 1]:
-            if row["score"] >= QUOTED_FLOOR and row["id"] not in seen:
+            if row["score"] < QUOTED_FLOOR:
+                continue
+            if labels is not None:
+                labels.setdefault(row["id"], {})[phrase] = sentence
+            if row["id"] not in seen:
                 seen.add(row["id"])
-                out.append(dict(row, name=phrase))
+                out.append(dict(row, name=phrase, phrase_context=sentence))
     return out[:limit]

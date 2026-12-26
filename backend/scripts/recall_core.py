@@ -21,6 +21,7 @@ from pathlib import Path
 from uuid import UUID
 
 from instance_config import InstanceConfigError, instance_dsn, load_instance_env
+from . import bounded_json
 
 QUERY_TIMEOUT = 15
 FUSION_K = 60
@@ -237,23 +238,30 @@ def focus_snippet(content: str, terms: list[str], head: int = 120, window: int =
     and bounded windows near the caller's terms; full_contents remains lossless.
     """
     flat = re.sub(r"\s+", " ", content or "").strip()
+    windows = focus_windows(flat, terms, head, window, max_windows)
+    return " … ".join(flat[start:end] for start, end in windows)
+
+
+def focus_windows(flat: str, terms: list[str], head: int = 120, window: int = 140,
+                  max_windows: int = 2) -> list[tuple[int, int]]:
+    """The spans of focus_snippet in whitespace-normalized text, in reading order."""
     if len(flat) <= head + window * max_windows:
-        return flat
+        return [(0, len(flat))]
     low = flat.lower()
     hits = sorted({m.start() for t in terms if len(t) > 2
                    for m in re.finditer(re.escape(t.lower()), low) if m.start() >= head})
-    parts, end = [flat[:head]], head
+    parts, end = [(0, head)], head
     for hit in hits:
         if hit < end:
             continue
         start = max(end, hit - window // 3)
-        parts.append(flat[start:start + window])
         end = start + window
+        parts.append((start, min(end, len(flat))))
         if len(parts) > max_windows:
             break
     if len(parts) == 1:
-        parts.append(flat[head:head + window])
-    return " … ".join(parts)
+        parts.append((head, head + window))
+    return parts
 
 
 def _literal(value: str) -> str:
@@ -343,7 +351,7 @@ def _run_sql(sql: str, *, timeout: float = QUERY_TIMEOUT, deadline: float | None
 def _json_rows(output: str) -> list[dict]:
     try:
         # JSON strings can contain Unicode line separators such as U+2028.
-        rows = [json.loads(line) for line in output.split("\n") if line.strip()]
+        rows = [bounded_json.loads(line) for line in output.split("\n") if line.strip()]
         if any(not isinstance(row,dict) for row in rows):
             raise ValueError
         return rows

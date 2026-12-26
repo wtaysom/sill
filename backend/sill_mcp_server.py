@@ -198,7 +198,7 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         return await client.speakers(min_count=int(args.get("min_count", 1)), limit=int(args.get("limit", 100)))
 
     if name == "recall_by_id":
-        memory_id = UUID(_require(args, "memory_id", name))
+        memory_id = await client.resolve_recall_id(_require(args, "memory_id", name))
         return await client.recall_by_id(memory_id)
 
     if name == "recall_recent":
@@ -231,7 +231,7 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         memory_ids = _require(args, "memory_ids", name)
         if not isinstance(memory_ids, list):
             raise ValueError("memory_ids must be an array of strings")
-        return await client.recall_batch([UUID(mid) for mid in memory_ids])
+        return await client.recall_batch([await client.resolve_recall_id(mid) for mid in memory_ids])
 
     if name == "remember":
         content = _require(args, "content", name)
@@ -567,7 +567,8 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "recall_by_id",
-            "Fetch a memory by id.",
+            "Fetch one memory by full UUID or the short id from a recall block. "
+            "A prefix must be unique and contain at least 8 hexadecimal digits.",
             {
                 "type": "object",
                 "properties": {"memory_id": {"type": "string"}},
@@ -608,7 +609,8 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "recall_batch",
-            "Layer 2 progressive recall: Fetch full content for specific memory IDs. Use after recall_preview to load only the memories you need.",
+            "Fetch full memories after recall_preview or from a recall block. For each memory, "
+            "pass its full UUID or its short id (a unique prefix of at least 8 hexadecimal digits).",
             {
                 "type": "object",
                 "properties": {
