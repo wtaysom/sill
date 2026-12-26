@@ -338,7 +338,7 @@ def test_a_failed_full_content_fetch_keeps_ordinary_previews_only(prompt_hook, m
     assert [a["name"] for a in asked] == (["hedgerow arithmetic"] if MESSAGE in prompt else [])
     context = out["hookSpecificOutput"]["additionalContext"]
     assert ROW["content"] in context and HELD["content"] not in context
-    assert ("(long message;" in context) == (len(prompt) > 2000)
+    assert ("Long message recalled part by part" in context) == (len(prompt) > 2000)
     assert exposed == [ROW["id"]]
     assert "Store recall failed" not in out["systemMessage"]
     log = (prompt_hook.log_dir / LOG).read_text()
@@ -373,9 +373,54 @@ def test_a_failed_fetch_keeps_name_and_phrase_previews_when_they_are_all_there_i
     assert "Using ordinary recall previews" not in log and "private error detail" not in log
 
 
-def test_nothing_is_shown_twice(prompt_hook, monkeypatch):
-    hook, _ = wired(prompt_hook, monkeypatch, found=(dict(HELD, id=ROW["id"]),))
-    assert [row["id"] for row in hook.query_memories_vector(MESSAGE)] == [ROW["id"]]
+def test_the_first_match_already_shown_keeps_its_place_and_gets_the_same_label(prompt_hook, monkeypatch):
+    first = dict(HELD, matches=2)
+    second = dict(first, id=UUID.format(8), score=0.31, content="The arithmetic for a different hedgerow.")
+    ordinary = dict(first, score=0.12)
+    hook, _ = wired(prompt_hook, monkeypatch, found=(first, second), own=(ROW, ordinary))
+    rows = hook.query_memories_vector(MESSAGE)
+    assert [r["id"] for r in rows] == [ROW["id"], first["id"], second["id"]]
+    assert rows[1]["score"] == ordinary["score"]
+    lines = hook.format_results(rows, [], log_ids=False).splitlines()
+    assert 'on=' not in lines[1]
+    assert lines[2].endswith(f'on="hedgerow arithmetic"] {first["content"]}')
+    assert lines[3].endswith(f'on="hedgerow arithmetic"] {second["content"]}')
+
+
+def test_labels_do_not_spend_the_three_places_or_stop_when_they_are_full(prompt_hook, monkeypatch):
+    hook, _ = wired(prompt_hook, monkeypatch, own=(HELD,))
+    message = 'Check "upper pond", "lower pond", "old gate" and "hedgerow arithmetic".'
+    found = {name: dict(ROW, id=UUID.format(i), matches=1)
+             for i, name in enumerate(("upper pond", "lower pond", "old gate"), 1)}
+    monkeypatch.setattr(core, "word_rows", lambda name, context, **kw: [found.get(name, HELD)])
+    rows = hook.query_memories_vector(message)
+    assert [r["id"] for r in rows] == [HELD["id"], *(r["id"] for r in found.values())]
+    assert 'on="hedgerow arithmetic"' in hook.format_results(rows, [], log_ids=False).splitlines()[1]
+    rows = hook.query_memories_vector('Check "hedgerow arithmetic", "upper pond", "lower pond" and "old gate".')
+    assert [r["id"] for r in rows] == [HELD["id"], *(r["id"] for r in found.values())]
+
+
+@pytest.mark.parametrize("matches,score,marked", [
+    (2, phrases.QUOTED_FLOOR, [True, True]),
+    (2, phrases.QUOTED_FLOOR - 0.01, [True, False]),
+    (3, 0.40, [True, False]),
+    (phrases.QUOTED_KEY + 1, 0.40, [False, False]),
+])
+def test_rows_already_shown_must_pass_the_same_phrase_gate(prompt_hook, monkeypatch, matches, score, marked):
+    found = (dict(HELD, matches=matches), dict(ROW, matches=matches, score=score))
+    hook, _ = wired(prompt_hook, monkeypatch, found=found, own=found)
+    printed = hook.format_results(hook.query_memories_vector(MESSAGE), [], log_ids=False)
+    assert [('on="hedgerow arithmetic"' in line) for line in printed.splitlines()[1:-1]] == marked
+
+
+def test_a_phrase_label_keeps_a_lifted_name_and_other_matching_phrases(prompt_hook, monkeypatch):
+    both = dict(HELD, content="Wren called the field tally hedgerow arithmetic.")
+    hook, _ = wired(prompt_hook, monkeypatch, found=(both,), own=(ROW, both))
+    hook.NAME_LOOKUPS = 1
+    rows = hook.query_memories_vector('Did Wren call "hedgerow arithmetic" the "field tally"?')
+    assert [r["id"] for r in rows] == [HELD["id"], ROW["id"]]
+    printed = hook.format_results(rows, [], log_ids=False)
+    assert 'on="Wren" on="hedgerow arithmetic" on="field tally"' in printed.splitlines()[1]
 
 
 @pytest.mark.parametrize("failure, line", [
@@ -523,9 +568,20 @@ def test_in_a_long_message_the_phrase_rows_follow_the_passage_rows(prompt_hook, 
     assert [row["id"] for row in rows] == [ROW["id"], HELD["id"]]
     assert [a["name"] for a in asked] == ["hedgerow arithmetic"]
     printed = hook.format_results(rows, [], log_ids=False)
-    assert "(long message; on= is the part, the name or the phrase each was recalled for)" in printed
+    assert "Up to 5 rows (shared matches first, then parts in turn) plus 1 phrase match." in printed
+    assert "on= shows the closest sentence or a lookup phrase." in printed
     assert 'on="Why did the harbour board stop paying for the ledgers?"' in printed
     assert 'on="hedgerow arithmetic"' in printed
+
+
+def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(prompt_hook, monkeypatch):
+    hook, _ = wired(prompt_hook, monkeypatch)
+    hook._passage_rows = lambda *args: [dict(HELD, passage_text="Which note did the clerk write?")]
+    rows = hook.query_memories_vector(LONG)
+    assert len(rows) == 1
+    printed = hook.format_results(rows, [], log_ids=False)
+    assert 'on="Which note did the clerk write?" on="hedgerow arithmetic"' in printed
+    assert "or a lookup phrase" in printed and "plus 1" not in printed
 
 
 def test_over_the_cap_the_phrase_rows_are_dropped_first(prompt_hook):

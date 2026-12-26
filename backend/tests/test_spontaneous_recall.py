@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 HOOK = Path(__file__).resolve().parents[2] / "plugin" / "hooks" / "spontaneous-recall.py"
@@ -138,11 +139,34 @@ def test_prompt_recall_current_claude_and_codex_event_injects_expected_context(c
                        hook_event_name='UserPromptSubmit', transcript_path=str(transcript), **fields),
                   'spontaneous-recall.py')
         assert 'Synthetic cedar finding' in out['hookSpecificOutput']['additionalContext']
-        assert 'score=0.0164' in out['hookSpecificOutput']['additionalContext']
+        assert 'score=' not in out['hookSpecificOutput']['additionalContext']
+        assert '0.0164' not in out['systemMessage']
         assert out['hookSpecificOutput']['hookEventName'] == 'UserPromptSubmit'
     assert len(exposed) == 10
     assert 'Previous cedar survey' in calls[0][1]
     assert calls[0][2]['limit'] == 5
+
+
+def test_the_block_dates_rows_locally_and_the_summary_keeps_only_the_age(prompt_hook):
+    hook = prompt_hook.head()
+    # At least one of these instants falls on a different date locally, even on a UTC runner.
+    stamps = ["2026-01-01 00:15:00+14", "2026-01-01 23:45:00-12", datetime.now(timezone.utc).isoformat(),
+              None, "unreadable", 7]
+    rows = [dict(r, type="episodic", importance=0.6, created_at=stamp) for r, stamp in zip(ROWS, stamps)]
+    hook.query_memories_vector = lambda *args, **kw: rows
+    out = prompt_hook.run(hook, {"prompt": "Check the cedar meadow survey records."})
+    context = out["hookSpecificOutput"]["additionalContext"]
+    assert "score=" not in context and context.count("imp=0.6") == len(rows)
+    lines = [line for line in context.splitlines() if "Synthetic cedar" in line]
+    assert len(lines) == len(rows)
+    for line, stamp in zip(lines[:3], stamps[:3]):
+        local = datetime.fromisoformat(stamp if "T" in stamp else stamp + ":00").astimezone().date()
+        assert f"written={local.isoformat()}" in line.partition("]")[0]
+    assert all("written=" not in line for line in lines[3:])
+    summary = out["systemMessage"].splitlines()
+    assert "  epis (today) Synthetic cedar finding 3" in summary
+    assert "  epis Synthetic cedar finding 5" in summary
+    assert "0.0164" not in out["systemMessage"]
 
 
 def test_prompt_quiet_keeps_model_context_and_store_outage_visible(callback, monkeypatch):

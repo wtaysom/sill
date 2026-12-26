@@ -27,6 +27,17 @@ All notable changes to Sill are recorded here. Format loosely follows
   one person's memories and one embedding model. Their effectiveness
   elsewhere is unknown. See [Hooks](docs/hooks.md#spontaneous-recall).
 
+### Changed
+
+- **The prompt hook explains what it recalled.** The assistant sees
+  when each memory was written, where known, and which typed user
+  messages the clock counts. A quoted phrase labels every qualifying
+  match, including memories already shown. For long messages the hook
+  points to a matching sentence and explains how the parts share the
+  limit. A part with no row may still have memories. The hook keeps
+  importance but drops `score` from the assistant's context and your
+  summary because the searches use different scales.
+
 ### Fixed
 
 - **The prompt hook handles an invalid working directory.** If

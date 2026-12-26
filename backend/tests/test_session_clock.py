@@ -2,7 +2,7 @@
 
 Before this the header read one database row per project (session_activity) that
 every prompt overwrote: a background task notice, and any other session working in
-the same project, reset "since your last message" and the message count. Where the
+the same project, reset the gap and the message count. Where the
 fault was found, 22 of 96 gaps shown on typed messages were off by more than a
 minute and 106 of 122 counts were wrong. The gap and the count are now read from
 the session's own transcript (plugin/hooks/_session_clock.py), and only a typed
@@ -351,7 +351,7 @@ def test_a_typed_message_reads_its_gap_from_its_own_transcript(prompt_hook, tmp_
     advances = stub_row(hook, STOMPED)
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW,
                                     transcript_path=evening(tmp_path), now=NOW)
-    assert "msg #3 this session · 4h 33m since your last message." in header
+    assert "typed user message #3 this session · 4h 33m since the previous typed message." in header
     assert "new session" not in header
     assert advances == [("this-session", "/x/garden")]
 
@@ -364,8 +364,8 @@ def test_a_notice_gets_a_header_and_does_not_advance_the_clock(prompt_hook, tmp_
     assert advances == []
     assert header.startswith("[TIME] ")
     assert "not a typed message" in header
-    assert "10m 45s since the last typed message (#2 this session)" in header
-    assert "since your last message" not in header
+    assert "10m 45s since the last typed user message (#2 this session)" in header
+    assert "your last message" not in header
 
 
 def test_a_queued_message_says_when_it_was_sent(prompt_hook, tmp_path):
@@ -374,7 +374,7 @@ def test_a_queued_message_says_when_it_was_sent(prompt_hook, tmp_path):
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=QUEUED_TEXT,
                                     transcript_path=queued_session(tmp_path),
                                     now=utc("2026-11-24T04:40:09.401Z"))
-    assert "msg #2 this session · sent 1m 58s ago, 1m 1s after your last message." in header
+    assert "typed user message #2 this session · sent 1m 58s ago, 1m 1s after the previous typed message." in header
 
 
 def test_a_notice_with_no_transcript_still_gets_the_wall_clock(prompt_hook):
@@ -390,14 +390,21 @@ def test_the_first_message_of_a_session_reports_the_gap_across_sessions(prompt_h
     path = write(tmp_path / "new.jsonl")
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW,
                                     transcript_path=path, now=NOW)
-    assert "new session (msg #1) · last worked in garden 3d 0h ago" in header
+    assert "new session (typed user message #1) · last typed user message in garden 3d 0h ago" in header
+
+
+def test_the_first_recorded_exchange_names_the_user(prompt_hook):
+    hook = prompt_hook.head()
+    stub_row(hook, {"prev_session": "", "gap_seconds": -1, "count": 1})
+    header = hook.build_time_header("this-session", "/x/garden", now=NOW)
+    assert header.endswith("first typed user message recorded for garden.")
 
 
 def test_without_a_readable_transcript_the_row_answers_as_before(prompt_hook):
     hook = prompt_hook.head()
     stub_row(hook, {"prev_session": "this-session", "gap_seconds": 125, "count": 7})
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW, now=NOW)
-    assert "msg #7 this session · 2m 5s since your last message." in header
+    assert "typed user message #7 this session · 2m 5s since the previous typed message." in header
 
 
 def test_without_the_clock_module_the_row_answers(prompt_hook, tmp_path):
@@ -406,13 +413,13 @@ def test_without_the_clock_module_the_row_answers(prompt_hook, tmp_path):
     stub_row(hook, {"prev_session": "this-session", "gap_seconds": 125, "count": 7})
     header = hook.build_time_header("this-session", "/x/garden", typed=True, prompt=TYPED_NOW,
                                     transcript_path=evening(tmp_path), now=NOW)
-    assert "msg #7 this session · 2m 5s since your last message." in header
+    assert "typed user message #7 this session · 2m 5s since the previous typed message." in header
 
 
 def test_the_old_two_argument_call_still_works(prompt_hook):
     hook = prompt_hook.head()
     stub_row(hook, {"prev_session": "this-session", "gap_seconds": 125, "count": 7})
-    assert "msg #7 this session" in hook.build_time_header("this-session", "/x/garden")
+    assert "typed user message #7 this session" in hook.build_time_header("this-session", "/x/garden")
 
 
 def test_whether_a_prompt_was_typed_does_not_depend_on_the_optional_modules(prompt_hook):
@@ -450,7 +457,7 @@ def test_hook_does_not_advance_the_clock_for_a_task_notice(prompt_hook, tmp_path
 def test_hook_advances_the_clock_for_a_typed_message(prompt_hook, tmp_path):
     context, advances = run_hook(prompt_hook, tmp_path, TYPED_NOW, evening(tmp_path))
     assert len(advances) == 1
-    assert "msg #3 this session" in context and "since your last message." in context
+    assert "typed user message #3 this session" in context and "since the previous typed message." in context
 
 
 def test_hook_hands_the_payloads_prompt_id_to_the_clock(prompt_hook, tmp_path):
@@ -461,7 +468,7 @@ def test_hook_hands_the_payloads_prompt_id_to_the_clock(prompt_hook, tmp_path):
                  user(stamp(timedelta(hours=1)), "An earlier message."),
                  user(stamp(timedelta(seconds=40)), TYPED_NOW, promptId="p-9"))
     context, _ = run_hook(prompt_hook, tmp_path, TYPED_NOW, path, extra={"prompt_id": "p-9"})
-    assert "msg #2 this session · 59m" in context
+    assert "typed user message #2 this session · 59m" in context
 
 
 @pytest.mark.parametrize("field", ["transcript_path", "prompt_id"])
@@ -486,7 +493,7 @@ APP_NOTES = ("<system-reminder>\nThe user started your proposal task_0a1b2c3d (\
 def test_hook_counts_a_message_the_app_put_its_own_notes_in_front_of(prompt_hook, tmp_path):
     context, advances = run_hook(prompt_hook, tmp_path, APP_NOTES + "Yes, try it", evening(tmp_path))
     assert len(advances) == 1
-    assert "msg #3 this session" in context and "not a typed message" not in context
+    assert "typed user message #3 this session" in context and "not a typed message" not in context
 
 
 def test_hook_does_not_count_the_apps_notes_alone(prompt_hook, tmp_path):

@@ -234,6 +234,14 @@ relevant memories when you submit a prompt, check the attribution of what
 gets stored, and watch for a few patterns in replies.
 [Hooks](docs/hooks.md) describes each one and which client it runs in.
 
+The prompt hook's `[TIME]` line counts messages you typed and shows
+the gap between them. You see a short summary with relative ages. The
+assistant sees the local date each memory was stored, when available.
+`on="..."` marks a name or quoted phrase lookup, or points to a
+sentence in a long message. Unlabelled memories came from the whole
+message. Long messages share a limit across parts, so a missing topic
+can still be worth looking up.
+
 You choose where they apply:
 
 ```bash

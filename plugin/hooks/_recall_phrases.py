@@ -4,8 +4,8 @@ A few words in double quotation marks are often a name for something already
 in the store: the title of a note, a handle two people have agreed on. Recall
 asks with the whole message, where such a phrase is a few words among many, and
 can come back without the one or two memories that hold it. So each phrase is
-also asked alone, and what it finds is shown after recall's own rows, marked
-with the phrase. Nothing recall chose is moved or dropped for it.
+also asked alone. Its matches are marked with the phrase where they already
+appear, and any new ones follow recall's own rows.
 
 A phrase: a pair of double quotation marks (straight or curly) in the person's
 own words, holding two to six words and 6 to 90 characters, with no sentence
@@ -18,8 +18,8 @@ just after a letter or digit makes straight pairs ambiguous. Curly pairs stay in
 
 What a phrase may bring: nothing when more than five memories hold it (it is
 ordinary speech); both memories when one or two hold it, otherwise the nearest
-to the sentence the phrase sits in; nothing further than cosine 0.27 from that
-sentence, and nothing already shown. Three memories at most for one message.
+to the sentence the phrase sits in. The minimum cosine similarity to that
+sentence is 0.27. The phrases of one message may add at most three memories.
 
 These numbers were set on one person's store with one embedding model, on
 little evidence: one message that went wrong and a handful of turns tried
@@ -140,8 +140,10 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
     return out
 
 
-def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = QUOTED_CALLS) -> list[dict]:
-    """The memories the quoted phrases of a message point to, for showing after recall's own.
+def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = QUOTED_CALLS,
+                *, labels: dict[str, list[str]] | None = None) -> list[dict]:
+    """Return additions only. If supplied, `labels` collects all qualifying phrases
+    by memory id, including for rows already shown and matches after the last addition.
 
     Each phrase is looked up alone with `words(phrase, context=sentence)`: in
     production recall_core.word_rows with `literal`, bound to the hook's
@@ -169,7 +171,11 @@ def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = 
         if not rows or rows[0]["matches"] > QUOTED_KEY:
             continue
         for row in rows[:2 if rows[0]["matches"] <= 2 else 1]:
-            if row["score"] >= QUOTED_FLOOR and row["id"] not in seen:
+            if row["score"] < QUOTED_FLOOR:
+                continue
+            if labels is not None:
+                labels.setdefault(row["id"], []).append(phrase)
+            if row["id"] not in seen:
                 seen.add(row["id"])
                 out.append(dict(row, name=phrase))
     return out[:limit]

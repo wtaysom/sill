@@ -540,14 +540,31 @@ def test_a_memory_count_of_zero_skips_store_recall_for_a_long_message_too(prompt
     assert calls == []
 
 
-def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook):
+def test_each_memory_says_which_part_of_the_message_it_was_recalled_for(prompt_hook, monkeypatch):
+    monkeypatch.setenv("SILL_RECALL_MAX_MEMORIES", "3")
     out = prompt_hook.head().format_results([dict(PASSAGE_ROW)], [])
-    assert out.startswith("[SPONTANEOUS RECALL] Relevant memories "
-                          "(long message; on= is the part, the name or the phrase each was recalled for):")
+    assert out.splitlines()[0] == ("[SPONTANEOUS RECALL] Long message recalled part by part. "
+                                   "Up to 3 rows (shared matches first, then parts in turn). "
+                                   "on= shows the closest sentence. Parts without rows may still have memories.")
     hint = PASSAGE_ROW["passage_text"].replace('"', "'")[:60]      # one line: sixty characters, quotes made safe
     assert hint == "You said the 'ledgers' were burned — They were sold to a dea"
     assert f' on="{hint}…"]' in out
     assert "harbour board stopped paying" in out
+
+
+def test_the_label_follows_the_memory_to_a_later_sentence_of_its_part(prompt_hook):
+    part = ('What did the band cost the couple? The cash box is empty. '
+            'Who signs the "harbour" board\nledgers? The harbour board ledgers are missing.')
+    out = prompt_hook.head().format_results([dict(ROW, passage_text=part)], [], log_ids=False)
+    assert """on="Who signs the 'harbour' board ledgers?"]""" in out
+    assert "band cost" not in out
+
+
+def test_no_shared_content_words_leaves_the_opening_as_the_hint(prompt_hook):
+    part = "Where are the keys? The clerk stopped by."
+    out = prompt_hook.head().format_results([dict(ROW, content="The board met by moonlight.", passage_text=part)],
+                                            [], log_ids=False)
+    assert f'on="{part}"]' in out
 
 
 def test_a_memory_recalled_the_old_way_prints_as_before(prompt_hook):

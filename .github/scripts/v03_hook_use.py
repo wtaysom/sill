@@ -11,10 +11,10 @@ only add to what recall shows, so a run that shows memories proves nothing
 about them. Each case is run with both lookups on, names alone, both off,
 phrases alone and both on again. The same memory must appear under the
 expected label every time the relevant lookup is on. Both controls must
-show ordinary recall without that memory. Inconclusive cases count for
-nothing and the log prints exactly what their controls showed.
-Each harness must demonstrate both a name gain and a phrase gain, and no
-case may fail.
+show ordinary recall without that memory, or, for a phrase, both may
+show it unlabelled. Inconclusive cases count for nothing and the log
+prints exactly what their controls showed. Each harness must demonstrate
+both a name gain and a phrase match, and no case may fail.
 
 The memories are built for this (v03_rehearsal_memories.jsonl): sixteen are
 about one subject, more than the fifteen rows a recall lane returns, and the
@@ -137,16 +137,20 @@ def prompt_command(text):
 
 def memories_in(context):
     """The numbered memory lines of a hook's context: id (its first eight characters, as printed),
-    score, the on="..." label if any, and the text."""
+    importance, the on="..." label if any, and the text. Only v0.3.0 prints scores."""
     out = []
     for line in (context or "").split("\n"):
         if not MEMORY_LINE.match(line):
             continue
         label = re.search(r' on="([^"]*)"\] ', line)
         head, body = (line[:label.start()], line[label.end():]) if label else (line.partition("] ")[0::2])
-        memory_id, score = re.search(r"\bid=([0-9a-f]{8})\b", head), re.search(r"\bscore=([0-9.]+|\?)", head)
-        out.append({"id": memory_id.group(1) if memory_id else None, "score": score.group(1) if score else None,
-                    "on": label.group(1) if label else None, "content": body})
+        memory_id = re.search(r"\bid=([0-9a-f]{8})\b", head)
+        importance = re.search(r"\bimp=(\d+(?:\.\d+)?|\?),", head)
+        memory = {"id": memory_id.group(1) if memory_id else None, "imp": importance.group(1) if importance else None,
+                  "on": label.group(1) if label else None, "content": body}
+        if score := re.search(r"\bscore=([0-9.]+|\?)", head):
+            memory["score"] = score.group(1)
+        out.append(memory)
     return out
 
 
@@ -196,8 +200,8 @@ def read_output(record):
     memories = memories_in(context)
     if "[SPONTANEOUS RECALL]" in (context or "") and not memories:
         failures.append("a recall heading with no memory under it")
-    if any(memory["id"] is None or memory["score"] is None for memory in memories):
-        failures.append("a memory line without an id or a score")
+    if any(memory["id"] is None or memory["imp"] is None for memory in memories):
+        failures.append("a memory line without an id or importance")
     if record["transcript_sha256_after"] != record["transcript_sha256"]:
         failures.append("the transcript changed while the hook ran")
     record.update(additional_context=context, system_message=system, memories=memories, failures=failures,
@@ -259,6 +263,8 @@ def evidence_error(run, content_of):
     if not run["log"].strip():
         return "no hook log to check for lookup failures"
     for memory in run["memories"]:
+        if "score" in memory:
+            return "the upgraded hook still prints a score"
         text = content_of(memory["id"])
         if text is None:
             return f'memory {memory["id"]} is not in the store'
@@ -308,11 +314,19 @@ def judge_twin(case, runs, content_of):
 
     first, second, alone = brought("on-1"), brought("on-2"), brought(case["kind"] + "-only")
     ordinary = [memory for which in controls for memory in runs[which]["memories"]]
-    without = {memory["id"] for memory in ordinary}
-    gain = sorted((mid, label) for mid, label in first & second & alone if mid not in without)
+    off, other_only = ({m["id"] for m in runs[which]["memories"]} for which in controls)
+    consistent = first & second & alone
+    gain = sorted((mid, label) for mid, label in consistent if mid not in off | other_only)
     if gain:
         shown = ", ".join(f'{mid} on="{label}"' for mid, label in gain)
         return "PASS", f"{shown} with both lookups and with the {case['kind']} lookup alone, absent in both controls"
+    if case["kind"] == "phrase":
+        # Any label in either control already failed above. A row in only one
+        # control proves neither a consistent addition nor a consistent relabelling.
+        marked = sorted((mid, label) for mid, label in consistent if mid in off & other_only)
+        if marked:
+            shown = ", ".join(f'{mid} on="{label}"' for mid, label in marked)
+            return "PASS", f"{shown} with both lookups and with the phrase lookup alone, unlabelled in both controls"
     if first != second:
         return "INCONCLUSIVE", "the two runs with the lookups on showed different memories under the label"
     if first != alone:
@@ -341,9 +355,13 @@ def judge_single(case, run, content_of):
         return "FAIL", f"{len(run['memories'])} memories and {len(lines)} lines where the [TIME] line alone was promised"
     require(case["expect"] == "long", f"unknown expectation {case['expect']!r}")
     heading = next((line for line in lines if line.startswith("[SPONTANEOUS RECALL]")), "")
-    unlabelled = [memory["id"] for memory in run["memories"] if memory["on"] is None]
-    if "(long message;" not in heading:
+    unlabelled = [memory["id"] for memory in run["memories"] if not memory["on"]]
+    limit = re.match(r"\[SPONTANEOUS RECALL\] Long message recalled part by part\. Up to (\d+) rows?\b", heading)
+    if not limit or "parts in turn" not in heading:
         return "FAIL", "the message was not recalled for passage by passage"
+    # This fixture quotes no phrases, so no rows may follow the passage results.
+    if len(run["memories"]) > int(limit.group(1)):
+        return "FAIL", "more memories than the passage limit in the heading"
     if not run["memories"] or unlabelled:
         return "FAIL", f"{len(run['memories'])} memories, {len(unlabelled)} of them without the part they were recalled for"
     return "PASS", f"{len(run['memories'])} memories, each marked with the part it was recalled for"
@@ -362,10 +380,11 @@ def verdict(twins, singles):
             passed = sorted(name for name, k, payload, result, _ in twins
                             if k == kind and payload == shape and result == "PASS")
             if passed:
-                lines.append(f"{shape}: the {lookup} brought in a memory in " + ", ".join(passed) + ".")
+                action = "brought in" if kind == "name" else "labelled"
+                lines.append(f"{shape}: the {lookup} {action} a memory in " + ", ".join(passed) + ".")
             else:
                 proved = False
-                lines.append(f"{shape}: the {lookup} was NOT shown to bring a memory in any case.")
+                lines.append(f"{shape}: the {lookup} was NOT shown to work in any case.")
     lines += ["FAILED " + line for line in failed] or ["Nothing failed."]
     return proved and not failed, lines
 
@@ -423,6 +442,8 @@ def before_picture(hooks, messages):
             continue
         run = hooks.run(case["case"], "claude", "v0.3.0", case["message"], {})
         require(run["ok"], f"the v0.3.0 hook did not give a good run for {case['case']}: {'; '.join(run['failures'])}")
+        require(all("score" in memory for memory in run["memories"]),
+                f'the v0.3.0 hook printed a memory without a score for {case["case"]}')
         require(not any(memory["on"] for memory in run["memories"]),
                 f'the v0.3.0 hook printed an on="..." label for {case["case"]}; this rehearsal\'s premise changed')
     return hooks.rows

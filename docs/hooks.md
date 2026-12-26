@@ -133,7 +133,7 @@ the conformance suite does and doesn't prove.
 pulls conversation snippets from `episodic-memory`, injecting the
 results as `additionalContext`. Every genuine prompt — including a
 short one that skips recall itself — also gets a one-line `[TIME]`
-header (wall-clock, plus the gap since your last message), and a
+header (local time, typed user message count and gap when known), and a
 headless/detached-beat gate silences the whole hook for
 non-interactive `--print` invocations. A typed message over 2,000
 characters is split into passages for recall. See *Long messages*
@@ -231,10 +231,18 @@ into what you wrote and what you quoted or pasted:
 Passage recall uses at most 12 passages and 24 store calls, four at a
 time, inside the same 15-second window a short prompt gets. The hook
 first shows up to two memories found by at least a third of the
-passages (at least two passages), then one per passage in turn. Each
-is tagged `on="..."` with the opening of the passage that found it.
-`SILL_RECALL_MAX_MEMORIES` and
-`SILL_RECALL_MIN_SIMILARITY` apply as they do to a short prompt. If the
+passages (at least two passages), then one per passage in turn. The
+heading gives the limit across passages (`SILL_RECALL_MAX_MEMORIES`,
+five by default). Quoted phrases can add more rows. A passage with
+no row here may still have memories in the store.
+
+For each passage result, `on="..."` shows the sentence that shares
+the most distinct keywords with the displayed memory. Ties go to the
+earliest sentence. With no shared keywords the label shows the opening
+of the passage. This is a hint for the reader. The search still uses
+the passage, which can span more than one topic.
+
+`SILL_RECALL_MIN_SIMILARITY` applies as it does to a short prompt. If the
 passages find nothing, the opening of the message is asked the old way.
 A long prompt nobody typed, such as a task notification or a workflow
 report, still gets the header alone. The optional conversation search
@@ -334,17 +342,25 @@ similarity to the surrounding sentence.
 
 If more than five memories match a phrase, the hook skips it. With one
 or two matches, it considers all of them. With three to five, it
-considers only the closest. It discards matches already selected or
-with cosine similarity below 0.27. The hook appends up to three memories
-across all phrases. If the output is too long, it removes these
+considers only the closest. It discards matches with cosine similarity
+below 0.27. A qualifying memory already selected gets the phrase label
+in place. Only new rows count toward the three memories the hook can
+append across all phrases. If the output is too long, it removes these
 additions first.
 
-**Reading the results.** The `on="..."` label shows up to 60 characters
-of the name or phrase that matched. A memory added by a separate search
-shows its cosine similarity as `score`. A memory in the ordinary ranking
-that also matches a name keeps its original score. Fast recall uses a
-blended score and hybrid recall uses rank fusion, so the numbers aren't
-directly comparable.
+**Reading the results.** The assistant sees `on="..."` for a name or
+phrase lookup, even when ordinary recall also found the memory. A row
+without a label came from recall for the whole message. A phrase can
+appear alongside another label, including a sentence from a long
+message. Each label shows up to 60 characters. Check the memory itself
+to see whether it answers the question.
+
+Inside the brackets, `written=2026-12-26` gives the local date the
+memory was stored, when available. This can help interpret words like
+“next month”. `imp=` gives the memory's importance. The summary you see
+uses relative ages, such as `epis (today)`. Both displays omit search
+scores because fast recall, hybrid recall and separate lookups use
+different scales.
 
 **Timeouts and failures.** The ordinary memory searches and both kinds
 of lookup share a 15-second retrieval budget. Each additional search
@@ -394,9 +410,9 @@ The similarity thresholds are fixed. Changing
 doesn't adjust them. In a smaller store, more names are likely to
 fall below the 20-memory cutoff.
 
-**The `[TIME]` header.** `msg #N this session · <gap> since your last
-message` counts the messages you typed in this session and nothing
-else. It is read from the session's own transcript
+**The `[TIME]` header.** `typed user message #N this session · <gap>
+since the previous typed message` counts only the messages you typed
+in this session. It is read from the session's own transcript
 (`plugin/hooks/_session_clock.py`), found through the `transcript_path`
 the harness hands the hook. A `prompt_id`, when the harness gives one,
 tells the prompt's own transcript entry from an earlier message with
@@ -405,11 +421,11 @@ project that every prompt overwrote, so a background task notice or a
 second session in the same project reset the gap and the count.
 
 - A prompt nobody typed gets `not a typed message · <gap> since the
-  last typed message (#N this session)` and does not advance the row.
+  last typed user message (#N this session)` and does not advance the row.
 - A message sent while the assistant was working is measured from when
-  you sent it: `sent 1m 58s ago, 1m 1s after your last message`.
-- A session's first message still reads the row: `new session (msg #1)
-  · last worked in <project> <gap> ago`.
+  you sent it, as in `sent 1m 58s ago, 1m 1s after the previous typed message`.
+- A session's first message still reads the project row, as in
+  `new session (typed user message #1) · last typed user message in <project> <gap> ago`.
 - Without a readable transcript the row answers as before. Claude Code
   documents `transcript_path` for every hook event. Whether Codex
   passes one to `UserPromptSubmit` is not confirmed in this repository,

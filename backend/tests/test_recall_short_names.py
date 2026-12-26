@@ -220,13 +220,15 @@ def test_a_name_few_memories_hold_takes_the_place_before_a_commoner_one():
     assert out[4]["name"] == "Hartwell"
 
 
-def test_a_row_both_found_moves_up_once_and_keeps_its_original_score():
+def test_a_row_both_found_moves_up_once_keeps_its_score_and_prints_the_name(prompt_hook):
     def words(name, context=""):
         return [_mem("vec1", matches=2, score=0.5)] if name == "Hartwell" else []
 
     out = core.fused_recall("Remember Hartwell and the blue clay.", fetch=six, limit=5, words=words)
     assert [row["id"] for row in out] == ["vec1", "vec0", "vec2", "vec3", "vec4"]
     assert out[0]["name"] == "Hartwell" and out[0]["score"] == 0.40
+    printed = prompt_hook.head().format_results(out, [], log_ids=False)
+    assert 'id=vec1 on="Hartwell"]' in printed.splitlines()[1]
 
 
 def test_the_ranking_bonus_lifts_a_third_place_match_past_both_leaders():
@@ -432,8 +434,8 @@ def test_the_hook_looks_a_name_up_and_says_which_name_brought_the_memory(prompt_
     assert "Ambrose Fenn fell out with the water bailiff" in rows[4]["content"]     # the excerpt shows the name
     printed = hook.format_results(rows, [], log_ids=False)
     assert 'on="Ambrose Fenn"' in printed
-    assert "(long message;" not in printed
-    assert "on= is the name or the phrase" in printed
+    assert printed.splitlines()[0] == ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. "
+                                      "Unmarked rows are for the whole message.")
     names = lookups(asked)
     assert names and all("ILIKE" not in sql for sql, _ in names)
     # Each lookup has its own short wait inside the one retrieval window.

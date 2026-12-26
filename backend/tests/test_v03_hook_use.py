@@ -1,12 +1,9 @@
 """The use half of the v0.3 rehearsal, offline: its invented text and its graders.
 
-The CI job runs the installed prompt hook on a real store. Whether a lookup
-brought a memory in is decided by v03_hook_use.judge_twin from five runs of
-one message. These tests hold that judge to its rule (a pass needs a memory
-that is labelled with the lookups on and absent with them off; a store that
-could not answer, empty or malformed output and a non-zero exit fail), and
-hold the invented memories and messages to the design the rule depends on,
-asked of the hook's own code for picking out names and phrases.
+The CI job runs the installed prompt hook on a real store. From five runs
+of one message, v03_hook_use.judge_twin checks that a lookup added a memory
+or marked a phrase match. These tests check the controls, the failure cases
+and the invented messages against the hook's own rules for names and phrases.
 """
 import importlib.util
 import json
@@ -18,13 +15,14 @@ import sys
 import pytest
 
 import _harness
+import _recall_passages as passages
 import _recall_phrases as phrases
 import _session_clock
 from scripts import recall_core as core
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".github/scripts"
-HEADER = "[TIME] Sat 2026-12-26 10:00 UTC · msg #2 this session · 9h 0m since your last message."
+HEADER = "[TIME] Sat 2026-12-26 10:00 UTC · typed user message #2 this session · 9h 0m since the previous typed message."
 
 
 def load(name):
@@ -202,12 +200,19 @@ def test_the_prompt_command_is_the_one_the_installer_wrote():
 
 # --- reading what the hook printed -------------------------------------------------------------
 
+LOOKUP_HEADING = ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. "
+                  "Unmarked rows are for the whole message.")
+LONG_HEADING = ("[SPONTANEOUS RECALL] Long message recalled part by part. "
+                "Up to 5 rows (shared matches first, then parts in turn). "
+                "on= shows the closest sentence. Parts without rows may still have memories.")
+
+
 def line(n, memory_id, text, label=None, extra=""):
     on = f' on="{label}"' if label else ""
-    return f"  {n}. [semantic, score=0.4021, imp=0.6, id={memory_id} speaker=Hester{extra}{on}] {text}"
+    return f"  {n}. [semantic, imp=0.6, id={memory_id} written=2026-12-26 speaker=Hester{extra}{on}] {text}"
 
 
-def context(*memories, heading="[SPONTANEOUS RECALL] Relevant memories (on= is the name or the phrase a memory was looked up for):"):
+def context(*memories, heading=LOOKUP_HEADING):
     if not memories:
         return HEADER
     body = [line(n, *memory) for n, memory in enumerate(memories, 1)]
@@ -233,9 +238,9 @@ def test_memory_lines_are_read_with_their_labels():
                    ("cccccccc", 'Note titled "Winter coal reckoning": 38 bags.', "winter coal reckoning",
                     " production={'made': [{'who': 'Hester'}]}"))
     assert use.memories_in(text) == [
-        {"id": "aaaaaaaa", "score": "0.4021", "on": None, "content": "Edith Marrable keeps the flower rota."},
-        {"id": "bbbbbbbb", "score": "0.4021", "on": "Ignatius Bream", "content": "Ignatius Bream is the organist."},
-        {"id": "cccccccc", "score": "0.4021", "on": "winter coal reckoning",
+        {"id": "aaaaaaaa", "imp": "0.6", "on": None, "content": "Edith Marrable keeps the flower rota."},
+        {"id": "bbbbbbbb", "imp": "0.6", "on": "Ignatius Bream", "content": "Ignatius Bream is the organist."},
+        {"id": "cccccccc", "imp": "0.6", "on": "winter coal reckoning",
          "content": 'Note titled "Winter coal reckoning": 38 bags.'}]
     assert use.memories_in(HEADER) == [] and use.memories_in(None) == []
 
@@ -245,6 +250,14 @@ def test_a_good_run_is_read_whole():
     assert run["ok"] and run["failures"] == []
     assert run["additional_context"].startswith("[TIME] ") and run["system_message"] == HEADER
     assert [memory["id"] for memory in run["memories"]] == ["aaaaaaaa"] and run["context_chars"] > 100
+
+
+def test_the_before_picture_still_reads_v030_rows_but_the_upgrade_must_drop_the_score():
+    old = HEADER + "\n\n[SPONTANEOUS RECALL] Relevant memories:\n" + (
+        "  1. [semantic, score=0.4021, imp=0.6, id=aaaaaaaa speaker=Hester] The rota.")
+    run = use.read_output(raw(old))
+    assert run["ok"] and run["memories"][0]["score"] == "0.4021"
+    assert "score" in use.evidence_error(run, lambda _: "The rota.")
 
 
 @pytest.mark.parametrize("changes, said", [
@@ -279,7 +292,8 @@ def test_a_run_that_went_wrong_is_never_a_good_run(changes, said):
     ("Relevant memories:\n" + line(1, "aaaaaaaa", "No time line."), "does not open with the [TIME] line"),
     (HEADER + "\n\n[SPONTANEOUS RECALL] Relevant memories:\n[Consider how these connect to the current conversation.]",
      "no memory under it"),
-    (HEADER + "\n\n[SPONTANEOUS RECALL] Relevant memories:\n  1. [semantic, score=0.4, imp=0.6] No id.", "without an id"),
+    (HEADER + "\n\n[SPONTANEOUS RECALL] Relevant memories:\n  1. [semantic, imp=0.6] No id.", "without an id"),
+    (HEADER + "\n\n[SPONTANEOUS RECALL] Relevant memories:\n  1. [semantic, id=aaaaaaaa] No value.", "importance"),
     (HEADER + "\n" + "x" * 9500, "over 9500"),
 ])
 def test_output_that_is_malformed_or_reports_an_outage_is_never_a_good_run(text, said):
@@ -314,17 +328,26 @@ def test_the_reader_agrees_with_the_hooks_own_printer(prompt_hook):
     module = prompt_hook.head()
     rows = [stored("aaaaaaaa", "Edith Marrable keeps the flower rota."),
             stored("bbbbbbbb", "Ignatius Bream is the organist.", name="Ignatius Bream",
-                   production={"made": [{"kind": "person", "who": "Hester"}]}),
-            stored("cccccccc", "The flower rota allowance is 15 pounds a week.",
-                   passage_text="Fifth, the flowers. Edith Marrable asked me whether a new volunteer can be added.")]
+                   production={"made": [{"kind": "person", "who": "Hester"}]}, created_at="2026-12-26 10:00:00+00")]
     printed = HEADER + "\n\n" + module.format_results(rows, [], log_ids=False)
     assert [(m["id"], m["on"], m["content"]) for m in use.memories_in(printed)] == [
         ("aaaaaaaa", None, "Edith Marrable keeps the flower rota."),
-        ("bbbbbbbb", "Ignatius Bream", "Ignatius Bream is the organist."),
-        ("cccccccc", "Fifth, the flowers. Edith Marrable asked me whether a new vo…",
-         "The flower rota allowance is 15 pounds a week.")]
-    assert all(m["score"] == "0.4021" for m in use.memories_in(printed))
-    assert "(long message;" in printed
+        ("bbbbbbbb", "Ignatius Bream", "Ignatius Bream is the organist.")]
+    assert all(m["imp"] == "0.6" for m in use.memories_in(printed))
+    assert LOOKUP_HEADING in printed
+
+
+def test_the_treasurers_rows_point_past_the_bells_in_the_same_passage(prompt_hook):
+    case = SINGLES["long-message"]
+    part, = [p for p in passages.passage_queries(case["message"]) if p.startswith("What notice does he need")]
+    texts = [m["content"] for m in MEMORIES if m["k"] in ("w01", "w02")]
+    rows = [stored(key, text, passage_text=part) for key, text in zip(FULL, texts)]
+    printed = HEADER + "\n\n" + prompt_hook.head().format_results(rows, [], log_ids=False)
+    run = use.read_output(raw(printed))
+    assert LONG_HEADING in printed
+    assert [m["content"] for m in run["memories"]] == texts
+    assert [m["on"] for m in run["memories"]] == [part[part.index("Wilfreda Sorrel"):][:60] + "…"] * 2
+    assert use.judge_single(case, run, dict(zip(FULL, texts)).get)[0] == "PASS"
 
 
 @pytest.mark.parametrize("shape", use.SHAPES)
@@ -353,7 +376,7 @@ def test_the_hook_reads_each_payload_and_its_frozen_transcript(prompt_hook, monk
 
     named = run(TWINS["name-in-passing"]["message"])
     assert named["ok"], named["failures"]
-    assert "msg #2 this session" in named["additional_context"], "the frozen exchange was not read as this session's"
+    assert "typed user message #2 this session" in named["additional_context"], "the frozen exchange was not read as this session's"
     assert [(m["id"], m["on"]) for m in named["memories"]] == [("aaaaaaaa", None), ("bbbbbbbb", "Ignatius Bream")]
     assert asked == [TWINS["name-in-passing"]["message"]]
     for case in (SINGLES["two-keywords-name"], SINGLES["two-keywords-phrase"]):
@@ -461,8 +484,32 @@ def test_a_name_recall_shows_anyway_is_inconclusive_and_never_a_pass():
     assert result == "INCONCLUSIVE" and "added nothing" in why
 
 
-def test_a_title_recall_shows_anyway_is_inconclusive_and_never_a_pass():
-    """A phrase's memory that recall already chose is not added again, so it carries no label at all."""
+def test_a_title_already_shown_passes_on_the_label_alone():
+    plain, marked = good(*ROTA[:4], COAL[:2]), good(*ROTA[:4], COAL)
+    result, why = judge(TWINS["quoted-title"], marked, plain, marked)
+    assert result == "PASS" and 'c0000001 on="winter coal reckoning"' in why
+    assert "unlabelled in both controls" in why
+
+
+@pytest.mark.parametrize("which", use.LOOKUP_RUNS)
+def test_the_label_on_an_existing_match_must_follow_the_phrase_switch_every_time(which):
+    plain, marked = good(*ROTA[:4], COAL[:2]), good(*ROTA[:4], COAL)
+    runs = runs_for(PHRASE, marked, plain, marked)
+    control = which in use.controls_for(PHRASE)
+    runs[which] = marked if control else plain
+    result, _ = use.judge_twin(PHRASE, runs, STORE.get)
+    assert result == ("FAIL" if control else "INCONCLUSIVE")
+
+
+def test_the_label_must_stay_on_the_same_memory_across_runs():
+    apart = ("c0000002", STORE["c0000002"], COAL[2])
+    marked = good(COAL, apart[:2])
+    runs = runs_for(PHRASE, marked, good(COAL[:2], apart[:2]), marked)
+    runs["phrase-only"] = good(COAL[:2], apart)
+    assert use.judge_twin(PHRASE, runs, STORE.get)[0] == "INCONCLUSIVE"
+
+
+def test_a_title_always_shown_without_its_label_cannot_pass():
     shown = good(*ROTA[:4], ("c0000001", STORE["c0000001"]))
     result, why = judge(PHRASE, shown, shown, shown)
     assert result == "INCONCLUSIVE" and "already showed" in why
@@ -569,8 +616,8 @@ def test_two_keywords_must_get_the_time_line_alone():
 
 def test_a_long_message_must_be_recalled_for_passage_by_passage():
     case = SINGLES["long-message"]
-    heading = "[SPONTANEOUS RECALL] Relevant memories (long message; on= is the part, the name or the phrase each was recalled for):"
-    part = ("f0000001", STORE["f0000001"], "Fifth, the flowers. Edith Marrable asked me whether a new vol…")
+    heading = LONG_HEADING
+    part = ("f0000001", STORE["f0000001"], "Fifth, the flowers.")
     shown = context(part, heading=heading)
     assert use.judge_single(case, use.read_output(raw(shown)), STORE.get)[0] == "PASS"
     assert use.judge_single(case, use.read_output(raw(shown, log="")), STORE.get)[0] == "FAIL"
@@ -578,6 +625,8 @@ def test_a_long_message_must_be_recalled_for_passage_by_passage():
     assert use.judge_single(case, use.read_output(raw(shown, log="Name lookup could not complete")), STORE.get)[0] == "FAIL"
     unmarked = use.read_output(raw(context(part, ROTA[1], heading=heading)))
     assert use.judge_single(case, unmarked, STORE.get)[0] == "FAIL"
+    over_limit = context(part, (*ROTA[1], "Fifth, the flowers."), heading=heading.replace("5 rows", "1 row"))
+    assert use.judge_single(case, use.read_output(raw(over_limit)), STORE.get)[0] == "FAIL"
     assert use.judge_single(case, good(*ROTA), STORE.get) == ("FAIL", "the message was not recalled for passage by passage")
     assert use.judge_single(case, use.read_output(raw()), STORE.get)[0] == "FAIL"
 
@@ -641,7 +690,7 @@ def test_every_case_runs_with_both_switches_together_and_separately_under_both_p
         if case in SINGLES:
             if SINGLES[case]["expect"] == "header-only":
                 return use.read_output(raw())
-            heading = "[SPONTANEOUS RECALL] Relevant memories (long message; on= is the part, the name or the phrase each was recalled for):"
+            heading = LONG_HEADING
             return use.read_output(raw(context(("f0000001", STORE["f0000001"], "Fifth, the flowers."), heading=heading)))
         if case == "name-in-passing" and settings.get("SILL_RECALL_NAME_LOOKUPS") != "0":
             return good(*ROTA[:4], BREAM)
