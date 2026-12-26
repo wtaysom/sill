@@ -15,7 +15,7 @@ a later reader tell a fact from a plan, and its own conclusions from
 someone else's. [Concepts](docs/concepts.md#a-memory-is-a-speech-act)
 explains the idea.
 
-Version 0.3.0. [Changelog](CHANGELOG.md)
+Version 0.3.1. [Changelog](CHANGELOG.md)
 
 ## What you need
 
@@ -158,25 +158,33 @@ you need it.
 
 ## Upgrading
 
-Pause any scheduled work and close the connected clients. Then, from your
-existing checkout:
+Close the apps connected to Sill and stop any
+[scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start)
+you set up. Leave Sill's Docker containers running. In your existing
+checkout, run `git pull` on `main`. If you installed from a tag, see the
+[upgrade guide](docs/UPGRADING.md).
+
+Use your original `--client` and `--hooks-for` options on both commands.
+This example connects both CLIs and checks one project's hooks. Keep
+only the options you used and substitute your project directory. Read
+the dry run before running the second command.
 
 ```bash
-git pull
-./upgrade.sh --dry-run
-./upgrade.sh
+./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
+./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
 ```
 
-The dry run changes nothing. It checks the running instance and says what
-the upgrade will do. `upgrade.sh` then writes a private backup under
-`backups/` before it changes the database or the services. It reinstalls
-the package, applies the database migrations, restarts the services and
-checks the result. Restart your clients afterwards and repeat the memory
-check above.
+The dry run leaves your installation alone. From v0.3.0 to v0.3.1,
+expect `0 pending migrations.` Your database stays as it is. Before it
+changes anything, the upgrade still saves a private backup under
+`backups/`. It then reinstalls Sill, replaces the Docker worker that
+maintains your memories and checks the result. Review any
+[hook changes](#hooks-for-claude-code-and-codex), restart your clients
+and any tunnel, then repeat the [memory check](#your-first-memory)
+before resuming scheduled sessions.
 
-Pass the same `--client` flags you want refreshed. If you are coming from
-v0.1.0, check that Claude Code registers Sill in `~/.claude.json`. The
-older `~/.claude/.mcp.json` is a file Claude Code never reads.
+If you are coming from v0.1.0, check that Claude Code registers Sill in
+`~/.claude.json`. Claude Code never reads the older `~/.claude/.mcp.json`.
 
 ### Coming from v0.2
 
@@ -279,20 +287,26 @@ the `config.toml` that Codex reads. Every prompt
 in every project then pays for a recall, and work in any project can reach
 the one store.
 
-You can use both in the same run. To refresh a project's hooks after an
-upgrade:
+You can use both in the same install. Existing hooks run the scripts in
+your checkout, so they pick up v0.3.1 without a change to their commands.
+`upgrade.sh` leaves home hook files alone. If you installed v0.3.0 with
+`--scope home` and a different `CODEX_HOME`, move the Sill entries from
+`~/.codex/hooks.json` into `$CODEX_HOME/hooks.json` by hand. Keep any
+other hooks in both files.
+
+To check and refresh another project's settings after the upgrade, run
+these in order.
 
 ```bash
-./upgrade.sh --hooks-for /path/to/project
 ./upgrade.sh --hooks-for /path/to/project --hooks-only --dry-run
+./upgrade.sh --hooks-for /path/to/project --hooks-only
 ```
 
-`--hooks-only` skips the rest of the upgrade. If you have edited a Sill
-hook command, the upgrade shows the difference and waits for
-`--force-hooks`. Settings you put in front of a command, as
-`env SILL_RECALL_QUIET=1 ...`, are not an edit and are kept either way.
-Your own hooks are left alone. In Codex CLI, open `/hooks`
-afterwards to review and approve the updated commands.
+`--hooks-only` skips the rest of the upgrade. If the output says
+`Leaving … untouched`, review the proposed changes. To accept them, add
+`--force-hooks` to the second command. Sill keeps other hooks and settings
+such as `env SILL_RECALL_QUIET=1` before a hook command. In Codex CLI,
+use `/hooks` to review and approve changed commands.
 [Harness adapters](docs/adapters.md) explains hook trust.
 
 Hooks can also include conversation snippets from
@@ -425,8 +439,7 @@ docker compose -f backend/docker-compose.yml logs --tail 60 embeddings
   and the instance's identity card.
 - [Embedding profiles](docs/EMBEDDING-PROFILES.md): changing how text is
   indexed.
-- [Release rehearsal](docs/RELEASE-REHEARSAL.md): what was tested for this
-  release, and what was not.
+- [Release rehearsal for v0.3.0](docs/RELEASE-REHEARSAL.md).
 
 ## Credit
 

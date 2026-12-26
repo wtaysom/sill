@@ -22,7 +22,7 @@ PYPROJECT = BACKEND_ROOT / "pyproject.toml"
 PLUGIN_JSON = REPO_ROOT / "plugin" / "plugin.json"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 
-EXPECTED_VERSION = "0.3.0"
+EXPECTED_VERSION = "0.3.1"
 
 
 def _pyproject_version() -> str:
@@ -134,6 +134,6 @@ def test_changelog_has_dated_heading_for_current_version():
 
 def test_changelog_current_version_precedes_release_history():
     text = CHANGELOG.read_text()
-    versions = (EXPECTED_VERSION, "0.2.1", "0.2.0", "0.1.0")
+    versions = (EXPECTED_VERSION, "0.3.0", "0.2.1", "0.2.0", "0.1.0")
     positions = [text.index(f"## v{version} — ") for version in versions]
     assert positions == sorted(positions), "version headings must be newest first"

@@ -3,141 +3,197 @@
 All notable changes to Sill are recorded here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## v0.3.1 — 2026-12-27
 
-### Added
+### Upgrading from v0.3.0
 
-- **Separate searches for names and quoted phrases.** A memory can
-  mention someone you name without containing the other words in your
-  message. Full-text search could miss that memory, and similarity
-  search might miss it too.
+There is no database change. The upgrade rehearsal runs on Linux.
+No one has rehearsed this upgrade on a Mac with real Docker.
 
-  The prompt hook now searches separately for names in messages of up
-  to 2,000 characters and for short phrases in double quotation marks
-  in both short and long typed messages. The `on="..."` label shows
-  the term that matched. With room for at least two results, the hook
-  reserves one place for the best qualifying name match. With a limit
-  of one, it searches for names only if ordinary recall found nothing.
-  Quoted phrases can add up to three more memories.
+Close the apps connected to Sill and stop any
+[scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start)
+you set up. Leave Sill's Docker containers running.
 
-  These searches share the usual 15-second retrieval budget. The hook
-  skips them if every ordinary search fails. You can adjust them with
-  `SILL_RECALL_NAME_LOOKUPS`, `SILL_RECALL_QUOTED_LOOKUPS` and
-  `SILL_RECALL_COMMON_NAMES`. The match thresholds were chosen using
-  one person's memories and one embedding model. Their effectiveness
-  elsewhere is unknown. See [Hooks](docs/hooks.md#spontaneous-recall).
+In your Sill checkout, `git status` shows `On branch main` or
+`HEAD detached at v0.3.0`. On `main`, run `git pull`. On the v0.3.0
+tag, run `git fetch --tags` and then `git checkout v0.3.1`.
 
-### Changed
+Use your original `--client` and `--hooks-for` options on both runs.
+[Find them in your settings](docs/UPGRADING.md#find-your-clients-and-projects).
+This example is for Claude Code and Codex CLI. Keep only your clients
+and substitute your project path. Omit `--hooks-for` if you have no
+project hooks. It takes one project: for each other project with hooks,
+run `./upgrade.sh --hooks-only --hooks-for /path/to/that/project`
+afterwards.
 
-- **It's easier to see why a memory came up.** Your terminal summary
-  still shows each memory's age, such as “today”. The search score is
-  gone from the summary and from the memories your assistant sees when
-  you send a message or it writes a file. The searches use different
-  scales, so comparing those numbers could mislead you.
+```bash
+./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
+```
 
-  Your assistant still sees each memory's importance and now sees
-  the date Sill stored it, when known. In Claude Code it can tell
-  when the search also used the previous exchange. If you put a
-  title in quotes and Sill finds it in a long note, the assistant
-  sees the title intact. Sill also shows text around the words in
-  your question, so the assistant can see a decision recorded far
-  from the title.
+If the dry run fails or doesn't say `0 pending migrations.`,
+[stop and check why](docs/UPGRADING.md#if-it-stops).
+Otherwise, review any proposed hook changes and run the upgrade.
 
-  For a long message, each result points back to the part, name or
-  phrase that prompted it. The heading gives one limit for the whole
-  message, so a topic with no result may still be worth searching
-  for. If you raise the limit, the extra detail can leave room for
-  fewer memories in the space the app allows.
+```bash
+./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
+```
 
-### Fixed
+Before it changes anything, Sill saves a private, compressed SQL copy of
+your database in `backups/`.
+It reinstalls the package, replaces the Docker worker that maintains
+your memories, updates the selected client entries and checks the result.
 
-- **The short IDs in a recall block now work.** Your assistant can
-  pass them to `recall_by_id` or `recall_batch` to read whole memories.
-  Previously both tools rejected the IDs the prompt hook printed.
-  If a short ID matches several memories, Sill asks for more digits
-  or the full UUID. Changing or linking a memory still requires its
-  full UUID.
-- **Memory ages on Python 3.10.** The prompt hook now reads dates
-  and shows relative ages even when PostgreSQL trims trailing zeros
-  from fractional seconds.
-- **The prompt hook handles an invalid working directory.** If
-  `CLAUDE_PROJECT_DIR` is unset and the prompt supplies a non-string
-  `cwd`, the hook now uses its own working directory instead of
-  crashing. No harness is known to send such a payload.
-- **JSON nesting has the same limit on every Python version.** Beat
-  receipts, prompt payloads and recall rows allow up to 128 levels of
-  objects and arrays, counting the outermost as one. Beyond that depth,
-  audits leave receipt evidence unchecked, the prompt hook exits quietly
-  and recall rejects the affected query result.
-- **Malformed input no longer interrupts a prompt.** The hook exits
-  quietly if a payload exceeds the JSON decoder's integer limit. It
-  skips transcript text blocks whose text isn't a string.
-- **Recall survives a failed fetch of full memory text.** The hook
-  restores the ordinary previews or, if there were none, keeps the
-  name and phrase previews. A Unicode line separator inside a memory
-  no longer splits a JSON row.
-- **Recall recognises nested pastes.** When a request follows a tagged
-  paste, passage recall treats the paste as reference material. The
-  hook still reads a request inside a whole-message wrapper, even if
-  the app adds a reminder after it. A paste cut off at 200,000
-  characters supplies no quoted phrases.
-- **Recall for messages over 2,000 characters.** The prompt hook skipped
-  recall for any prompt that long. The guard was against a big paste timing
-  out the embedder, but a query is cut to 1,000 characters before it is
-  embedded, so it protected nothing. A typed long message is now split into
-  your own remarks and what you quoted or pasted, and recalled for passage
-  by passage. Each passage result says which part it was recalled for. A long
-  prompt nobody typed still gets the time header alone. The passage design
-  was rated blind on 24 long messages from one person, and on nobody
-  else's, through that installation's retrieval functions, which differ
-  from Sill's. See [Hooks](docs/hooks.md#spontaneous-recall).
-- **A `[TIME]` header that counts your own messages.** The gap and the
-  message count came from one database row per project that every prompt
-  overwrote, so a background task notice or another session in the same
-  project reset them. They are now read from the session's own transcript.
-  Your terminal keeps `msg #2 this session · 7h 14m since your last message.`
-  The assistant sees `typed user message #2 this session · 7h 14m since
-  the previous typed message.`
-  A prompt nobody typed says so and leaves the clock alone. A message sent
-  while the assistant was working is measured from when it was sent. Notes
-  the Claude desktop app puts in front of your message are set aside:
-  recall is asked with your words, not with the note.
-- **Hook output stays under Claude Code's 10,000-character cap.** Over it,
-  Claude Code replaces a hook's context with a file path and a preview. The
-  hook now drops memories from the end to fit, and counts as shown only
-  what it printed.
-- **A failed conversation search no longer writes the prompt into the hook
-  log.** A timeout or a non-zero exit logged the command or its output,
-  which can hold the query. Failures are now logged by kind. The log is
-  created readable by its owner only, and an existing one is narrowed.
-- **Settings in front of a hook command survive an upgrade.**
-  [Hooks](docs/hooks.md#spontaneous-recall) tells you to set recall
-  options by putting them in front of the hook command, as
-  `env SILL_RECALL_QUIET=1 ...`. `./upgrade.sh --hooks-for` then reported
-  that command as edited at every upgrade, and `--force-hooks` wrote the
-  plain command back without your settings. Such settings are no longer
-  counted as an edit, and a refresh carries them over. A command that
-  names another instance or interpreter, or has words after the script,
-  still waits for `--force-hooks`.
-- **`--scope home` follows `CODEX_HOME`.** The installer wrote Codex's
-  hooks to `~/.codex/hooks.json` whatever `CODEX_HOME` said, while the
-  server entry went to `$CODEX_HOME/config.toml`. With `CODEX_HOME` set,
-  the hooks were in a directory Codex does not read. They now go to
-  `$CODEX_HOME/hooks.json`. If you installed that way, move the file
-  there.
-- **The installer says when `sill` is not on your `PATH`.** Without pipx
-  the commands are linked into `~/.local/bin`, which a Mac's default
-  `PATH` leaves out, so the README's `sill notice --help` answered
-  `command not found`. The installer's last line now says so and gives
-  the line to add to your shell profile. The README says it too.
-- **The README no longer lists `sill db psql`.** That command was never
-  wired: it printed one line and exited with status 64. The README now
-  gives the `docker exec` command that opens a SQL shell on the store,
-  and `sill db psql` prints the same command.
-- **[Hooks](docs/hooks.md#write-recall) describes `write-recall`.** The
-  page said Sill ships fourteen hooks and did not name the fifteenth,
-  which the default wiring has installed in every project with hooks
-  since v0.3.0.
+Existing hooks run the new scripts in your checkout automatically.
+Check their settings in two cases.
+
+- If `--hooks-for` reports `Leaving … untouched` for either client,
+  the upgrade skips that file. [When to use `--force-hooks`](docs/UPGRADING.md#hooks)
+- If you used `--scope home` with a custom `CODEX_HOME`, move Sill's
+  entries from `~/.codex/hooks.json` into `$CODEX_HOME/hooks.json` by hand.
+  Keep other hooks in both files. The upgrade leaves home hooks alone.
+
+Restart your clients and any tunnel. In Codex CLI, use `/hooks` to
+review and approve changed commands. Repeat the
+[memory check](README.md#your-first-memory) before resuming scheduled sessions.
+If the upgrade or the check fails, see how to
+[reinstall v0.3.0 with the same database](docs/UPGRADING.md#if-it-stops).
+
+### In your terminal
+
+With the prompt hook enabled, `[TIME]` still shows
+`msg #2 this session · 7h 14m since your last message.` It now counts
+your messages in this session's Claude Code or Codex transcript.
+Another session or a background task used to reset the count or gap.
+On the first message or without a readable transcript, Sill measures
+the gap from your last message in this project, even in another session.
+
+Automatic updates from background tasks say
+`not a typed message` and leave the count and gap alone.
+For queued messages Sill uses the recorded send time when available.
+
+Memory ages such as “today” now work on Python 3.10 even when PostgreSQL
+trims zeros from a timestamp.
+
+### What your assistant sees
+
+**Long messages now get recall.** When you type more than 2,000
+characters, the hook searches parts of your message separately,
+giving your questions priority. It used to skip the whole message
+to avoid timeouts, even though Sill already limits each search to
+1,000 characters before it reaches the embedding model. Long automated
+notices still get just the clock.
+
+Claude can put `<pasted_content>` tags around a report you paste.
+Sill can find your question after the report even with one paste inside
+another. It also reads your request if Claude wraps your whole message
+in those tags and adds a reminder afterwards. It skips notes Claude
+puts before your message when your own words meet the minimum length
+(20 characters by default).
+
+We chose how to split long messages by [comparing five methods](docs/hooks.md#spontaneous-recall)
+in a blind test on 24 messages from one person. The test used a different
+search, so it doesn't measure how well Sill finds memories.
+
+**Names and quoted phrases.** Ask whether Tessa Wold repaired the
+ferry and Sill can find a memory about her that never mentions the
+ferry. Sill still needs three different keywords after it drops common
+words. “What about Tessa Wold?” has only two.
+
+- In messages up to 2,000 characters, Sill looks up names separately.
+  With a limit of two or more memories, the best name match can replace
+  the last result if it's similar enough to your question. With a limit
+  of one, Sill tries names only if the usual search found nothing.
+- In longer messages Sill searches names together. If it finds
+  nothing and time remains, it tries the opening and keywords.
+  It can then look up individual names from the opening.
+- In short and long messages, Sill looks up phrases of two to six
+  words in straight or curly double quotes. It skips phrases in tagged
+  pastes, even pastes cut off at 200,000 characters. Phrase matches
+  can add up to three memories.
+
+These lookups share the usual 15 seconds for finding memories. Sill
+skips them if all the main searches fail. The match thresholds were
+chosen on one person's store with one embedding model. We don't know
+how well they work elsewhere.
+
+To turn off both extra searches, put
+`env SILL_RECALL_NAME_LOOKUPS=0 SILL_RECALL_QUOTED_LOOKUPS=0` before
+the existing prompt hook command. Use either setting alone to turn
+off just that search. To exclude words from individual name searches,
+list them in `SILL_RECALL_COMMON_NAMES`.
+[Hook settings](docs/hooks.md#spontaneous-recall)
+
+**Reading the recall block.** Your assistant's clock now says
+`typed user message #2 this session · 7h 14m since the previous typed message.`
+
+- A search for the surname alone gives the label `on="Wold"`. A
+  phrase can add another label even if its words appear apart.
+  When a title matches exactly, the excerpt keeps it intact and
+  uses spare room for text around words from your question.
+- When Sill searches a long message in parts, `on="..."` quotes the
+  part, name or phrase behind each result. The heading gives one
+  limit for the whole message (five memories by default) and counts
+  extra phrase matches separately. A missing topic may still be
+  worth looking up.
+- When Sill searches with the opening and keywords, the heading says
+  if it also used the previous exchange. That can explain an unlabelled
+  memory. Only Claude Code transcripts supply that exchange.
+- `stored=` gives the local date Sill saved the memory, when known.
+  `imp=` still gives its importance. If you raise the result limit,
+  the extra detail can leave room for fewer memories.
+- Different searches use different scales, so Sill leaves scores out
+  of your terminal summary and the recall your assistant sees when
+  you send a message or it writes a file.
+
+**Short IDs now work.** Your assistant can read whole memories by
+giving the eight characters after `id=` to `recall_by_id`, or several
+IDs to `recall_batch`. Both used to reject them. If several unarchived
+memories match, Sill asks for more digits or the full UUID. Changing
+or linking a memory still requires its full UUID.
+
+### Fixes
+
+**Prompt hook**
+
+- If Sill can't fetch the full text, it still shows excerpts from
+  the memories the original search found. If only the name or phrase
+  searches found anything, it shows those excerpts instead.
+- Claude Code could replace a long recall block with a file path
+  and a short extract. Sill now drops memories from the end to stay
+  below 10,000 characters and counts only those shown.
+- A failed conversation search now logs only the kind of error,
+  keeping the query out of the error report. The hook makes its log
+  private even if it already exists, since it still records keywords
+  and the first 100 characters of prompts it searches.
+- The hook now skips malformed transcript text and exits quietly on
+  oversized integers. A Unicode line separator in a memory no longer
+  breaks a search.
+- If there's no project directory and the app sends a working
+  directory that isn't text, the hook now uses its own working
+  directory. No app is known to have sent this input.
+- The limit for nested JSON objects and lists is now 128 on every
+  Python version, counting the outermost as one. Message length doesn't
+  count toward it. Beyond that depth the hook skips the prompt or
+  recall rejects the affected result. For scheduled sessions (beats),
+  Sill reports `unchecked` if the session record exceeds the limit.
+
+**Installer and upgrade**
+
+- A setting before a hook command, such as `env SILL_RECALL_QUIET=1`,
+  used to trigger an edit warning and disappear with `--force-hooks`.
+  A refresh now keeps it.
+- With a custom `CODEX_HOME`, home installs used to put hooks in a
+  directory Codex ignored. They now go beside `config.toml`.
+- Without pipx, the installer links `sill` into `~/.local/bin`, which
+  a Mac's default `PATH` leaves out. If your shell can't find it there,
+  the installer and README now show what to add to your shell profile.
+
+**Documentation**
+
+The README and `sill db psql` now give the Docker command for opening
+a SQL shell, something `sill db psql` itself never did. The
+[hooks guide](docs/hooks.md#write-recall) now covers all 15 hooks,
+including `write-recall`, part of the default set since v0.3.0.
 
 ## v0.3.0 — 2026-11-15
 
