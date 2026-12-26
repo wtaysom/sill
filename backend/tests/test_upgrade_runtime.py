@@ -485,6 +485,72 @@ def test_a_forced_refresh_keeps_the_settings_in_front_of_a_hook_command(tmp_path
     assert "already up to date" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("codex", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_forced_hook_refresh_preserves_shell_expansion_and_literal_settings(tmp_path, capsys, codex, nested):
+    """A dollar sign in double quotes expands. In single quotes it stays literal."""
+    import shlex
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    settings = r"""SILL_LOG_DIR="$HOME/hook logs" LITERAL='$HOME' ESCAPED=two\ words"""
+    env_file = "/example instance/.env"
+
+    def edit(command):
+        if nested:
+            return f"env {settings} {command}"
+        return command.replace("env ", f"env {settings} ", 1)
+
+    template, plugin, _ = with_settings(mod, dst, "/old/python", env_file, edit)
+    mod.refresh(template, dst, plugin, "/new env/python", env_file, codex=codex, force=True)
+    expected = shlex.join([f"SILL_INSTANCE_ENV_FILE={env_file}", "/new env/python",
+                           str(plugin / "hooks/spontaneous-recall.py")])
+    assert prompt_command(dst) == f"env {settings} {expected}"
+    assert "HOME" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("settings, kept", [
+    ('SILL_LOG_DIR="$HOME/logs"', 'SILL_LOG_DIR="$HOME/logs"'),
+    ("LITERAL='$HOME'", "LITERAL='$HOME'"),
+    (r"ESCAPED=two\ words", r"ESCAPED=two\ words"),
+    ("A=$(date +%s)", "'A=$(date'"),
+    ("A=`date +%s`", "'A=`date'"),
+    ("A=${X:-a b}", "'A=${X:-a'"),
+    ('A="$(dirname "$HOME/x y")"', "'A=$(dirname $HOME/x'"),
+    ("A=1;", "'A=1;'"),
+    ('A=1 B=$(printf %s "x y")', "A=1 'B=$(printf'"),
+    ("A=x#y", "A=x#y"),
+    ("A=~/logs", "A=~/logs"),
+    ("A=*.log", "A=*.log"),
+    ("A=$((1 + 2))", "'A=$((1'"),
+    ("A=\"a'b\"", "A=\"a'b\""),
+    ("A=1 && echo hi;", "A=1"),
+    ("A=)", "'A=)'"),  # shlex sees a whole assignment, but the shell rejects it.
+])
+def test_forced_hook_refresh_writes_shell_syntax_even_for_partial_settings(tmp_path, settings, kept):
+    import shlex
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    template, plugin, _ = with_settings(mod, dst, "/old/python", "/instance/.env",
+                                       lambda command: f"env {settings} {command}")
+    mod.refresh(template, dst, plugin, "/new/python", "/instance/.env", force=True)
+    command = prompt_command(dst)
+    subprocess.run(["/bin/sh", "-n", "-c", command], check=True)
+    script = shlex.quote(str(plugin / "hooks/spontaneous-recall.py"))
+    assert command == f"env {kept} SILL_INSTANCE_ENV_FILE=/instance/.env /new/python {script}"
+
+
+def test_forced_hook_refresh_leaves_file_intact_if_even_quoted_command_is_invalid(tmp_path, capsys):
+    mod = hooks_module()
+    dst = tmp_path / "hooks.json"
+    template, plugin, _ = with_settings(mod, dst, "/old/python", "/instance/.env",
+                                       lambda command: "env A=private\0value " + command)
+    before = dst.read_bytes()
+    with pytest.raises(ValueError, match="hook command") as error:
+        mod.refresh(template, dst, plugin, "/new/python", "/instance/.env", force=True)
+    assert dst.read_bytes() == before
+    assert "private" not in str(error.value) + "".join(capsys.readouterr())
+
+
 @pytest.mark.parametrize("edit, target, kept", [
     (lambda command: DOCUMENTED + command, "/new/instance.env", True),                  # names another store
     (lambda command: DOCUMENTED + command + " --verbose", "/old/instance.env", True),   # says more after the script
@@ -510,7 +576,7 @@ def test_a_command_edited_beyond_its_settings_still_waits_for_force(tmp_path, ca
 def test_the_settings_of_a_command_are_read_through_both_env_layers():
     mod = hooks_module()
     assert mod.own_settings("env A=1 env SILL_INSTANCE_ENV_FILE=/x/.env B='two words' /py /hooks/h.py") == (
-        ["A=1", "B=two words"], "/x/.env", ["/py", "/hooks/h.py"])
+        ["A=1", "B='two words'"], "/x/.env", ["/py", "/hooks/h.py"])
     assert mod.own_settings("python3 /hooks/h.py") == ([], None, ["python3", "/hooks/h.py"])
     assert mod.own_settings("env SILL_INSTANCE_ENV_FILE=/a env SILL_INSTANCE_ENV_FILE=/b /py h.py")[1] == "/b"
     assert mod.own_settings("env -u HOME A=1 /py h.py") == ([], None, ["-u", "HOME", "A=1", "/py", "h.py"])

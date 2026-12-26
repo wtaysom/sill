@@ -5,10 +5,12 @@ default names and ports. These tests hold the parts that decide pass or fail
 from what it observed, the invented memories it stores, and the guard that
 keeps it off anyone's machine.
 """
+import gzip
 import json
 from pathlib import Path
 import runpy
 import shlex
+import sqlite3
 
 import pytest
 
@@ -23,21 +25,22 @@ def rehearsal():
 
 
 def row(memory_id, **changes):
-    return dict(dict(id=memory_id, content_md5="c-" + memory_id, type="semantic", status="active", live=True,
+    return dict(dict(id=memory_id, content="c-" + memory_id, type="semantic", status="active", archived_at=None,
                      created_at="2026-12-26T00:00:00+00:00", vector_md5="v-" + memory_id), **changes)
 
 
 def test_a_store_that_came_through_unchanged_passes(rehearsal):
-    rows = [row("aaaa"), row("bbbb"), row("cccc", status="archived", live=False)]
+    rows = [row("aaaa"), row("bbbb"), row("cccc", status="archived", archived_at="2026-12-26T00:00:00+00:00")]
     rehearsal["compare_memories"](rows, [dict(r) for r in reversed(rows)])
 
 
 @pytest.mark.parametrize("after, message", [
     ([row("aaaa")], "lost or added"),
     ([row("aaaa"), row("bbbb"), row("dddd")], "lost or added"),
-    ([row("aaaa"), row("bbbb", status="archived", live=False)], "memory bbbb changed"),
+    ([row("aaaa"), row("bbbb", status="archived")], "memory bbbb changed"),
+    ([row("aaaa"), row("bbbb", archived_at="2026-12-27T00:00:00+00:00")], "archived_at"),
     ([row("aaaa"), row("bbbb", vector_md5="re-embedded")], "vector_md5"),
-    ([row("aaaa"), row("bbbb", content_md5="rewritten")], "content_md5"),
+    ([row("aaaa"), row("bbbb", content="rewritten")], "content"),
     ([row("aaaa"), row("bbbb", created_at="2026-12-27T00:00:00+00:00")], "created_at"),
     ([row("aaaa"), row("bbbb", type="episodic")], "type"),
     ([row("aaaa"), row("bbbb"), row("bbbb")], "not unique"),
@@ -47,6 +50,71 @@ def test_any_change_to_the_store_fails(rehearsal, after, message):
         rehearsal["compare_memories"]([row("aaaa"), row("bbbb")], after)
 
 
+def test_snapshot_selects_stable_fields_and_whole_optional_subtype_rows(rehearsal):
+    sql = rehearsal["MEMORIES"]
+    for field in ("content", "importance", "speaker", "force", "production", "minted_in", "source_attribution",
+                  "trust_level", "supersedes_id", "restates_id", "archive_reason", "archived_at", "embedding",
+                  "access_count", "last_accessed"):
+        assert f"m.{field}" in sql
+    assert "m.updated_at" not in sql
+    for kind in ("episodic", "semantic", "procedural", "strategic"):
+        assert f"LEFT JOIN public.{kind}_memories" in sql
+        assert f"to_jsonb({kind}) AS {kind}" in sql
+
+
+@pytest.mark.parametrize("operation", ["dry run", "upgrade"])
+@pytest.mark.parametrize("field, old, new", [
+    ("access_count", 3, 0),
+    ("last_accessed", "2026-12-26T00:00:00+00:00", None),
+    ("importance", 0.85, 0.5),
+    ("speaker", "Hester", None),
+    ("minted_in", {"harness": "cli", "session": "s1"}, {"harness": "cli"}),
+    ("production", {"made": [{"who": "Hester"}]}, None),
+    ("episodic", {"context": {"day": "Sunday"}}, {"context": None}),
+    ("semantic", {"confidence": 0.8}, {"confidence": 0.6}),
+    ("procedural", {"steps": ["Open", "Count"]}, {"steps": ["Count", "Open"]}),
+    ("procedural", {"steps": []}, None),
+    ("strategic", None, {"pattern_description": "Check weekly."}),
+])
+def test_metadata_and_subtype_changes_on_a_seed_fail_both_operations(rehearsal, operation, field, old, new):
+    seed = row("seed", **{field: old})
+    changed = dict(seed, **{field: new})
+    with pytest.raises(RuntimeError, match=f"memory seed changed across the {operation}.*{field}"):
+        rehearsal["compare_store"](dict(memories=[seed, row("sent")], counts={}),
+                                   dict(memories=[row("sent"), changed], counts={}), operation)
+
+
+@pytest.mark.parametrize("operation", ["dry run", "upgrade"])
+@pytest.mark.parametrize("table, key", [
+    ("public.episode_memories", "episode_memories"),
+    ("memory_graph._ag_label_vertex", "graph_nodes"),
+    ("memory_graph._ag_label_edge", "graph_edges"),
+])
+def test_losing_memberships_nodes_or_edges_fails_even_with_unchanged_memories(rehearsal, operation, table, key):
+    # SQLite calls PostgreSQL's json_build_object function json_object.
+    sql = rehearsal["RELATION_COUNTS"].replace("json_build_object", "json_object")
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            ATTACH ':memory:' AS public;
+            ATTACH ':memory:' AS memory_graph;
+            CREATE TABLE public.episode_memories AS SELECT 1 AS id;
+            CREATE TABLE memory_graph._ag_label_vertex AS SELECT 1 AS id UNION ALL SELECT 2;
+            CREATE TABLE memory_graph._ag_label_edge AS SELECT 1 AS id UNION ALL SELECT 2 UNION ALL SELECT 3;
+        """)
+        def snapshot():
+            return dict(memories=[row("seed")], counts=json.loads(db.execute(sql).fetchone()[0]))
+
+        before = snapshot()
+        assert before["counts"] == {"episode_memories": 1, "graph_nodes": 2, "graph_edges": 3}
+        rehearsal["compare_store"](before, snapshot(), operation)
+        db.execute(f"DELETE FROM {table} WHERE id = 1")
+        with pytest.raises(RuntimeError, match=f"{operation}.*{key}"):
+            rehearsal["compare_store"](before, snapshot(), operation)
+    finally:
+        db.close()
+
+
 def sent(k="m1", memory_id="aaaa", **changes):
     return dict(dict(k=k, id=memory_id, content="The ladder is kept in the hall store.", type="semantic",
                      speaker="Hester", importance=0.5), **changes)
@@ -54,7 +122,7 @@ def sent(k="m1", memory_id="aaaa", **changes):
 
 def held(memory_id="aaaa", **changes):
     return dict(dict(id=memory_id, content="The ladder is kept in the hall store.", type="semantic",
-                     speaker="Hester"), **changes)
+                     speaker="Hester", importance=0.5), **changes)
 
 
 def test_every_stored_memory_is_checked_by_id_and_content(rehearsal):
@@ -67,6 +135,7 @@ def test_every_stored_memory_is_checked_by_id_and_content(rehearsal):
     ([held("bbbb")], "is not in the store"),
     ([held(content="The ladder is kept in the hall store")], "does not hold the content"),
     ([held(content="the ladder is kept in the hall store.")], "does not hold the content"),
+    ([held(importance=0.1)], "does not hold the importance"),
     ([held(speaker="assistant")], "does not hold the speaker"),
     ([held(speaker=None)], "does not hold the speaker"),
     ([held(type="episodic")], "does not hold the type"),
@@ -79,6 +148,30 @@ def test_a_memory_that_is_missing_or_altered_fails(rehearsal, rows, message):
 def test_two_memories_under_one_id_fail(rehearsal):
     with pytest.raises(RuntimeError, match="one id"):
         rehearsal["check_contents"]([sent(), sent("m2", content="Other words.")], [held()])
+
+
+def test_backup_needs_every_fixture_in_the_memories_id_column(rehearsal, tmp_path):
+    archive = tmp_path / "backup.sql.gz"
+    fixtures = [sent("m1", "aaaa"), sent("m2", "bbbb"), sent("m3", "cccc")]
+
+    def dump(middle):
+        text = ("COPY public.memories (content, id) FROM stdin;\n"
+                f"First\taaaa\n{middle}Last\tcccc\n\\.\n"
+                "COPY public.procedural_memories (memory_id, steps) FROM stdin;\nbbbb\t[]\n\\.\n")
+        archive.write_bytes(gzip.compress(text.encode()))
+        archive.chmod(0o600)
+
+    dump("Second\tbbbb\n")
+    rehearsal["check_backup"](archive, fixtures)
+    archive.chmod(0o644)
+    with pytest.raises(RuntimeError, match="private"):
+        rehearsal["check_backup"](archive, fixtures)
+    dump("Mentions bbbb\tdddd\n")
+    with pytest.raises(RuntimeError, match="bbbb"):
+        rehearsal["check_backup"](archive, fixtures)
+    dump("Truncated\n")
+    with pytest.raises(RuntimeError, match="incomplete memories row"):
+        rehearsal["check_backup"](archive, fixtures)
 
 
 def settings(*commands, event="UserPromptSubmit"):

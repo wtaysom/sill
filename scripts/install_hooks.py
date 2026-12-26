@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import tempfile
 
 INSTANCE = "SILL_INSTANCE_ENV_FILE"
@@ -25,28 +26,65 @@ def render(template, plugin, python, env_file):
     return data
 
 
-def settings_and_rest(command):
-    """(the NAME=value words a command's leading `env` sets, the words after them).
+def own_settings(command):
+    """Return original assignment text, the effective instance file and the remaining words.
 
     docs/hooks.md tells people to set a hook's options by putting them in front
     of its command: `env SILL_RECALL_QUIET=1 <the command>`. The installed
     command opens with `env` itself, so both layers are read as one list.
     """
-    words = shlex.split(command)
-    settings = []
-    while words[:1] == ["env"]:
-        words = words[1:]
-        while words and _ASSIGNMENT.match(words[0]):
-            settings.append(words.pop(0))
-    return settings, words
+    # Use shlex.split's rules for recognition, but keep the source spelling of
+    # each setting. Requoting a parsed "$HOME" would turn it into a literal.
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    settings, instance = [], None
+    end = 0
+    for word in lexer:
+        start, end = end, lexer.instream.tell()
+        if word == "env":
+            continue
+        if start == 0 or not _ASSIGNMENT.match(word):
+            return settings, instance, [word, *lexer]
+        if word.startswith(INSTANCE + "="):
+            instance = word.split("=", 1)[1]
+        else:
+            # shlex consumes one separator after a word unless it reached EOF.
+            # Strip only that separator, preserving even an escaped final space.
+            stop = end if lexer.state is None else end - 1
+            settings.append(command[start:stop].lstrip(lexer.whitespace))
+    return settings, instance, []
 
 
-def own_settings(command):
-    """(the settings a person added, the instance file the command ends up naming or None, the rest)."""
-    settings, rest = settings_and_rest(command)
-    instance = [word.split("=", 1)[1] for word in settings if word.startswith(INSTANCE + "=")]
-    return ([word for word in settings if not word.startswith(INSTANCE + "=")],
-            instance[-1] if instance else None, rest)
+def shell_parses(command):
+    # Keep settings (possibly credentials) out of argv and diagnostics. A NUL
+    # can pass through stdin but cannot be part of the host's sh -c argument.
+    return "\0" not in command and subprocess.run(
+        ["/bin/sh", "-n"], input=command, text=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
+def whole_settings(own, rest, script):
+    # shlex can split a shell word such as A=$(date +%s) in the middle.
+    if len(rest) < 2 or Path(rest[1]).name != Path(script).name:
+        return False
+    # Also keep an unquoted separator like the semicolon in A=1; from
+    # turning the interpreter invocation into a separate command.
+    lexer = shlex.shlex(" ".join(own), posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return len(list(lexer)) == len(own)
+
+
+def checked_command(command):
+    if shell_parses(command):
+        return command
+    # Fall back to the old installer's literal quoting of the words it read.
+    quoted = shlex.join(shlex.split(command))
+    if not shell_parses(quoted):
+        raise ValueError("Cannot write an invalid hook command")
+    return quoted
 
 
 def keep_settings(rendered, current, plugin, python, env_file, names):
@@ -71,14 +109,17 @@ def keep_settings(rendered, current, plugin, python, env_file, names):
     for entries in rendered["hooks"].values():
         for entry in entries:
             for hook in entry["hooks"]:
-                script = shlex.split(hook["command"])[-1]
-                if Path(script).name not in found:
-                    continue
-                own, instance, rest, command = found[Path(script).name]
-                if instance == env_file and rest == [python, script]:
-                    hook["command"] = command
-                else:
-                    hook["command"] = shlex.join(["env", *own, f"{INSTANCE}={env_file}", python, script])
+                command = hook["command"]
+                script = shlex.split(command)[-1]
+                if Path(script).name in found:
+                    own, instance, rest, command = found[Path(script).name]
+                    if instance != env_file or rest != [python, script]:
+                        settings = " ".join(own)
+                        if not whole_settings(own, rest, script):
+                            settings = shlex.join(shlex.split(settings))
+                        installed = shlex.join([f"{INSTANCE}={env_file}", python, script])
+                        command = f"env {settings} {installed}"
+                hook["command"] = checked_command(command)
     return sorted(found)
 
 

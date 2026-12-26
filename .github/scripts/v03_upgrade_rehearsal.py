@@ -58,13 +58,31 @@ OPTIONAL = ("basename", "chmod", "cp", "crontab", "cut", "grep", "head", "id", "
 UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 HERE = Path(__file__).resolve().parent
 MEMORIES_FILE = HERE / "v03_rehearsal_memories.jsonl"
-MEMORIES = """SELECT coalesce(json_agg(json_build_object(
-  'id', id::text, 'content_md5', md5(content), 'type', type::text, 'status', status::text,
-  'live', archived_at IS NULL, 'created_at', created_at, 'vector_md5', md5(embedding::text))
-  ORDER BY id), '[]') FROM public.memories"""
-CONTENTS = """SELECT coalesce(json_agg(json_build_object(
-  'id', id::text, 'content', content, 'type', type::text, 'speaker', speaker) ORDER BY id), '[]')
-  FROM public.memories"""
+# No client reads memories between snapshots, so access history must survive.
+# Omit updated_at because a later migration may legitimately touch it.
+# Each optional subtype has at most one row per memory. A missing row must
+# remain distinguishable from an empty one.
+MEMORIES = """SELECT coalesce(json_agg(snapshot ORDER BY snapshot.id), '[]') FROM (
+  SELECT m.id, m.content, m.type, m.status, m.created_at, md5(m.embedding::text) AS vector_md5,
+         m.access_count, m.last_accessed,
+         m.importance, m.decay_rate, m.trust_level, m.trust_updated_at, m.source_attribution,
+         m.force, m.speaker, m.production, m.minted_in, m.derived_from, m.supersedes_id, m.restates_id,
+         m.archived_at, m.archive_reason, m.reviewed_at, m.reuse_count, m.last_reused,
+         m.goal_release_owner, m.goal_release_token,
+         to_jsonb(episodic) AS episodic, to_jsonb(semantic) AS semantic,
+         to_jsonb(procedural) AS procedural, to_jsonb(strategic) AS strategic
+    FROM public.memories m
+    LEFT JOIN public.episodic_memories episodic ON episodic.memory_id = m.id
+    LEFT JOIN public.semantic_memories semantic ON semantic.memory_id = m.id
+    LEFT JOIN public.procedural_memories procedural ON procedural.memory_id = m.id
+    LEFT JOIN public.strategic_memories strategic ON strategic.memory_id = m.id
+) snapshot"""
+# AGE's parent tables include the rows of every vertex and edge label.
+RELATION_COUNTS = """SELECT json_build_object(
+    'episode_memories', (SELECT count(*) FROM public.episode_memories),
+    'graph_nodes', (SELECT count(*) FROM memory_graph._ag_label_vertex),
+    'graph_edges', (SELECT count(*) FROM memory_graph._ag_label_edge)
+)"""
 
 
 def require(condition, message):
@@ -104,16 +122,44 @@ def load_memories(path=MEMORIES_FILE):
     return rows
 
 
-def compare_memories(before, after):
-    """Every row the store held before the upgrade is there after it, unchanged, and nothing was added."""
+def compare_memories(before, after, operation="upgrade"):
+    """Check the dry run and the upgrade against the same pre-upgrade snapshot."""
     old, new = ({row["id"]: row for row in rows} for rows in (before, after))
     require(len(old) == len(before) and len(new) == len(after), "memory ids are not unique")
     require(old.keys() == new.keys(),
-            f"the upgrade lost or added memories: lost {sorted(old.keys() - new.keys())}, "
+            f"the {operation} lost or added memories: lost {sorted(old.keys() - new.keys())}, "
             f"added {sorted(new.keys() - old.keys())}")
     for memory_id, row in old.items():
-        changed = sorted(key for key in row if row[key] != new[memory_id].get(key))
-        require(not changed, f"memory {memory_id} changed across the upgrade: {changed}")
+        other = new[memory_id]
+        changed = sorted(key for key in row.keys() | other.keys()
+                         if key not in row or key not in other or row[key] != other[key])
+        require(not changed, f"memory {memory_id} changed across the {operation}: {changed}")
+
+
+def compare_store(before, after, operation="upgrade"):
+    compare_memories(before["memories"], after["memories"], operation)
+    require(before["counts"] == after["counts"],
+            f"row counts changed across the {operation}: {before['counts']} -> {after['counts']}")
+
+
+def check_backup(archive, sent):
+    """Only ids in pg_dump's memories rows count. Other tables can still refer to a missing memory."""
+    require(stat.S_IMODE(archive.stat().st_mode) == 0o600, "the backup is not private")
+    dump = gzip.decompress(archive.read_bytes()).decode("utf-8")
+    header = re.search(r"^COPY public\.memories \(([^)]+)\) FROM stdin;\n", dump, re.M)
+    require(header, "the backup has no COPY for public.memories")
+    columns = [column.strip() for column in header.group(1).split(",")]
+    require("id" in columns, "the backup has no memories.id column")
+    rows, end, _ = dump[header.end():].partition("\n\\.\n")
+    require(end, "the backup's memories data is incomplete")
+    index = columns.index("id")
+    ids = set()
+    for line in rows.split("\n"):
+        fields = line.split("\t")
+        require(len(fields) == len(columns), "the backup has an incomplete memories row")
+        ids.add(fields[index])
+    missing = sorted(item["id"] for item in sent if item["id"] not in ids)
+    require(not missing, f"the backup is missing memories: {missing}")
 
 
 def check_contents(sent, rows):
@@ -123,7 +169,7 @@ def check_contents(sent, rows):
     for item in sent:
         row = held.get(item["id"])
         require(row is not None, f"memory {item['k']} ({item['id']}) is not in the store")
-        for field in ("content", "type", "speaker"):
+        for field in ("content", "type", "importance", "speaker"):
             require(row.get(field) == item[field],
                     f"memory {item['k']} ({item['id']}) does not hold the {field} that was stored")
 
@@ -280,7 +326,7 @@ def rehearse(source, temporary, evidence, report):
 
     def store():
         return dict(ledger=psql("SELECT json_agg(migration_id ORDER BY migration_id) FROM schema_migrations"),
-                    memories=psql(MEMORIES))
+                    memories=psql(MEMORIES), counts=psql(RELATION_COUNTS))
 
     def probe(name, calls, seconds=120):
         """One fresh server process, started as the Claude Code entry names it, for these calls."""
@@ -400,8 +446,8 @@ def rehearse(source, temporary, evidence, report):
         # What the old hook prints, for the difference: v0.3.0 looks up no name and no phrase.
         old_shown = hooks("v0.3.0")
         hook_use.before_picture(old_shown, messages)
-        before, held = store(), psql(CONTENTS)
-        check_contents(sent, held)
+        before = store()
+        check_contents(sent, before["memories"])
         seeds = sum(1 for line in (checkout / "seed/methodology.jsonl").read_text().splitlines()
                     if line.strip() and not line.lstrip().startswith("#"))
         require(seeds and len(before["memories"]) >= seeds + len(sent),
@@ -410,7 +456,7 @@ def rehearse(source, temporary, evidence, report):
         fixed = {name: path.read_bytes() for name, path in dict(settings, registry=registry, codex_config=codex,
                                                               env_file=env_file).items()}
         report["use"] = dict(stored=len(sent), seeds=seeds, memories=len(before["memories"]),
-                             ids={item["k"]: item["id"] for item in sent})
+                             counts=before["counts"], ids={item["k"]: item["id"] for item in sent})
 
         phase("the commit under test checked out in the same directory")
         git("checkout", "--quiet", "--detach", candidate)
@@ -424,7 +470,9 @@ def rehearse(source, temporary, evidence, report):
         require(code == 0 and "DRY: no backup, data, runtime, package or registration changed." in text
                 and f"{pending} pending migrations." in text,
                 f"the dry run exited {code} or did not report {pending} pending migrations; see upgrade-1-dry-run.log")
-        require(store() == before and not backups(), "the dry run changed the store or wrote a backup")
+        dry = store()
+        compare_store(before, dry, "dry run")
+        require(dry["ledger"] == before["ledger"] and not backups(), "the dry run changed the ledger or wrote a backup")
         changed = sorted(name for name, path in dict(settings, registry=registry, codex_config=codex,
                                                      env_file=env_file).items() if path.read_bytes() != fixed[name])
         require(not changed, f"the dry run changed {changed}")
@@ -436,13 +484,11 @@ def rehearse(source, temporary, evidence, report):
         require(code == 0 and f"Upgrade complete: version {new_version}; {pending} migrations applied." in text,
                 f"upgrade.sh exited {code}; see upgrade-2.log")
         archive, = backups()
-        dump = gzip.decompress(archive.read_bytes()).decode("utf-8", "replace")
-        require(stat.S_IMODE(archive.stat().st_mode) == 0o600 and sent[0]["id"] in dump and sent[-1]["id"] in dump,
-                "the backup is not private or does not hold the memories stored before the upgrade")
-        after, held = store(), psql(CONTENTS)
+        check_backup(archive, sent)
+        after = store()
         require(after["ledger"] == ledger, f"the migration ledger is {after['ledger']}")
-        compare_memories(before["memories"], after["memories"])
-        check_contents(sent, held)
+        compare_store(before, after)
+        check_contents(sent, after["memories"])
         new_runtime = runtime()
         require(new_runtime["db"]["id"] == old_runtime["db"]["id"],
                 "the upgrade replaced the database container of a v0.3.0 install")
@@ -455,7 +501,8 @@ def rehearse(source, temporary, evidence, report):
         require(worker_version == new_version and new_runtime["maintenance_worker"]["id"]
                 != old_runtime["maintenance_worker"]["id"], "the maintenance worker is not a new one at this version")
         report["upgrade"] = dict(seconds=seconds, backup=archive.name, ledger=after["ledger"], runtime=new_runtime,
-                                 memories_unchanged=len(after["memories"]), contents_checked=len(sent))
+                                 memories_unchanged=len(after["memories"]), counts=after["counts"],
+                                 contents_checked=len(sent))
 
         phase("a fresh client reads every old memory by id, then stores and finds a new one")
         result = probe("read-old", [dict(tool="recall_by_id", args=dict(memory_id=item["id"])) for item in sent],
@@ -501,10 +548,11 @@ def rehearse(source, temporary, evidence, report):
                                                          if old_digests.get(name) != new_digests[name]))
 
         phase("use: the installed prompt hook, started as Claude Code and as Codex start it")
-        by_prefix = {}
-        for row in psql(CONTENTS):
-            require(by_prefix.setdefault(row["id"][:8], row["content"]) == row["content"],
-                    "two memories share the eight characters the hook prints of an id")
+        # Grade against the original text, even if a later client changed the store.
+        by_prefix = {row["id"][:8]: row["content"] for row in before["memories"]}
+        by_prefix[made[:8]] = fresh
+        require(len(by_prefix) == len(before["memories"]) + 1,
+                "two memories share the eight characters the hook prints of an id")
         new_shown = hooks("upgraded")
         try:
             ok, lines, outcome = hook_use.use(new_shown, messages, by_prefix.get)

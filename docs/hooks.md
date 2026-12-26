@@ -519,11 +519,15 @@ session state files and their limits.
 **How to disable:** set `SILL_WRITE_RECALL=0`, or remove the
 `PostToolUse` entry whose command is `write-recall.py`.
 
-**Canned test** (no DB needed):
+**Canned test** (no DB needed). Run this from the checkout root. The
+installer's helper finds the Python environment installed by pipx or
+the fallback virtual environment. The hook imports its dependencies
+before checking how much text was written.
 
 ```bash
+sill_bin_dir="$(bash -c 'source scripts/install_common.sh && sill_backend_bin_dir')" &&
 printf '%s' '{"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Write", "tool_input": {"file_path": "/tmp/note.md", "content": "A short note."}}' \
-  | python3 plugin/hooks/write-recall.py
+  | "$sill_bin_dir/python" plugin/hooks/write-recall.py
 echo "exit: $?"
 # -> exit: 0, no stdout: fewer than 80 characters were written, so nothing is asked.
 ```

@@ -196,10 +196,10 @@ jobs:
       # forty memories stored through the MCP server, then this commit checked
       # out in the same directory and ./upgrade.sh. Nothing upgraded a v0.3.0
       # store before this job did. Then the installed prompt hook is run on
-      # that store as Claude Code and Codex start it. The job fails unless a
-      # name and a quoted phrase are each shown to bring in a memory that
-      # recall without the lookups does not show. hook/shown.json in the
-      # evidence is what an assistant would have been handed for each message.
+      # that store as Claude Code and Codex start it. Each payload must show
+      # both a name and a quoted phrase bringing in a memory absent from
+      # ordinary recall. The job tests each switch alone and both together.
+      # hook/shown.json records what an assistant would see for each message.
       - name: Required upgrade rehearsal from a v0.3.0 install with memories in it
         run: python -I .github/scripts/v03_upgrade_rehearsal.py "${RUNNER_TEMP}/sill-v03-upgrade-evidence"
       - name: Save installer, upgrade, MCP, container and hook evidence

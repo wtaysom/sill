@@ -203,6 +203,18 @@ def test_registration_renders_write_callback_with_installed_interpreter():
     assert groups[0]['hooks'][0]['command'] == '/fixture/venv/bin/python /fixture/plugin/hooks/write-recall.py'
 
 
+def test_short_write_example_uses_installed_python_and_skips_recall(callback):
+    import shlex
+    section = (HOOKS.parents[1] / 'docs/hooks.md').read_text().split('## write-recall\n', 1)[1]
+    example = section.split('```bash\n', 1)[1].split('```', 1)[0]
+    assert 'source scripts/install_common.sh && sill_backend_bin_dir' in example
+    assert '| "$sill_bin_dir/python" plugin/hooks/write-recall.py' in example
+    payload = shlex.split(example.split("printf '%s' ", 1)[1])[0]
+    run, calls, exposed = callback
+    assert run(json.loads(payload)) is None
+    assert not calls and not exposed
+
+
 def test_invalid_filesystem_path_is_a_malformed_event(callback):
     run,calls,exposed=callback
     assert run(event(file_path='bad\x00name.md',content=TEXT)) is None

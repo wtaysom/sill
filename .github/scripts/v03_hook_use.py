@@ -8,15 +8,13 @@ so that a reader can later be shown exactly what an assistant would be shown.
 
 What is proved, and what is not. The name lookup and the quoted-phrase lookup
 only add to what recall shows, so a run that shows memories proves nothing
-about them. Each name case and each phrase case is therefore run three times
-on one frozen transcript: lookups on, both off (SILL_RECALL_NAME_LOOKUPS=0,
-SILL_RECALL_QUOTED_LOOKUPS=0), and on again. A case passes only when a memory
-is shown under the expected on="..." label both times the lookups are on and
-is not shown at all when they are off. A case where recall shows the memory
-anyway, or where nothing is labelled, is inconclusive and counts for nothing.
-The job passes only if at least one name case and one phrase case pass and
-nothing failed. A store that could not answer, output that is empty or is not
-one JSON object, and a non-zero exit are failures, never passes.
+about them. Each case is run with both lookups on, names alone, both off,
+phrases alone and both on again. The same memory must appear under the
+expected label every time the relevant lookup is on. Both controls must
+show ordinary recall without that memory. Inconclusive cases count for
+nothing and the log prints exactly what their controls showed.
+Each harness must demonstrate both a name gain and a phrase gain, and no
+case may fail.
 
 The memories are built for this (v03_rehearsal_memories.jsonl): sixteen are
 about one subject, more than the fifteen rows a recall lane returns, and the
@@ -44,14 +42,16 @@ HERE = Path(__file__).resolve().parent
 MESSAGES_FILE = HERE / "v03_rehearsal_messages.json"
 SHAPES = ("claude", "codex")
 OFF = {"SILL_RECALL_NAME_LOOKUPS": "0", "SILL_RECALL_QUOTED_LOOKUPS": "0"}
+LOOKUP_RUNS = {"on-1": {}, "name-only": {"SILL_RECALL_QUOTED_LOOKUPS": "0"}, "off": OFF,
+               "phrase-only": {"SILL_RECALL_NAME_LOOKUPS": "0"}, "on-2": {}}
 HOST_TIMEOUT = 45      # the wiring template's timeout for this hook
 CONTEXT_CAP = 9500     # the hook keeps its context under this (docs/hooks.md, "Output size")
 # What the hook says, in what it prints or in its log, when the store or its own code failed.
 OUTAGE = ("Selected store unavailable", "Store recall failed")
+# The hook logs the same notice for a timeout and a failed query. Either
+# should fail the case on the rehearsal's small store, even if recall worked.
 BROKEN = ("Recall store unavailable", "Full content fetch failed", "Name lookups error", "lookup error",
-          "module not loaded", "Passage recall error")
-# A lookup that ran out of time is not a failure of the run. Its case cannot pass.
-SLOW = ("lookup could not complete", "ran out of time")
+          "module not loaded", "Passage recall error", "lookup could not complete", "ran out of time")
 MEMORY_LINE = re.compile(r"^  \d+\. \[")
 
 
@@ -76,8 +76,8 @@ def load_messages(path=MESSAGES_FILE):
 def freeze_history(directory, history):
     """One earlier exchange with fixed times, in each harness's own transcript schema, read-only.
 
-    Every run is handed the same bytes: recall asks with the previous turn as well
-    as the message, so runs compared with each other must not differ in it.
+    Every run of a given harness is handed the same bytes. The session clock
+    reads both transcripts. Previous-turn recall reads only Claude Code's.
     """
     directory.mkdir(parents=True)
     claude = [{"type": "user", "timestamp": history["asked"], "sessionId": history["session"],
@@ -106,11 +106,12 @@ def sha256_of(path):
 
 def payload_for(shape, session, transcript, project, prompt):
     """What the harness writes to the hook's standard input."""
+    prompt_id = str(uuid5(NAMESPACE_URL, f"{session}/{prompt}"))
     if shape == "claude":
-        return {"session_id": session, "transcript_path": str(transcript), "cwd": str(project),
+        return {"session_id": session, "prompt_id": prompt_id, "transcript_path": str(transcript), "cwd": str(project),
                 "permission_mode": "default", "hook_event_name": "UserPromptSubmit", "prompt": prompt}
     require(shape == "codex", f"unknown payload shape {shape!r}")
-    return {"session_id": session, "turn_id": str(uuid5(NAMESPACE_URL, f"{session}/{prompt}")),
+    return {"session_id": session, "turn_id": prompt_id,
             "transcript_path": str(transcript), "cwd": str(project), "hook_event_name": "UserPromptSubmit",
             "model": "rehearsal", "permission_mode": "default", "prompt": prompt}
 
@@ -200,7 +201,6 @@ def read_output(record):
     if record["transcript_sha256_after"] != record["transcript_sha256"]:
         failures.append("the transcript changed while the hook ran")
     record.update(additional_context=context, system_message=system, memories=memories, failures=failures,
-                  slow=sorted({text for text in SLOW for line in log_lines if text in line}),
                   context_chars=len(context or ""), ok=not failures)
     return record
 
@@ -236,63 +236,104 @@ def holds(label, content):
     return bool(words) and all(word in text for word in words)
 
 
-def judge_twin(case, on1, off, on2, content_of):
-    """(PASS | INCONCLUSIVE | FAIL, why) for one message run with the lookups on, off and on again.
+def matches_snippet(shown, stored):
+    """Every fixture fits in focus_snippet's 400 characters. Longer seed memories
+    show the opening and one or two windows, each copied in order from the text.
+    """
+    flat = " ".join(stored.split())
+    if len(flat) <= 400:
+        return shown == flat
+    opening, *windows = shown.split(" … ")
+    if opening != flat[:120] or not 1 <= len(windows) <= 2:
+        return False
+    end = 120
+    for window in windows:
+        start = flat.find(window, end)
+        if not window or start < 0 or window != flat[start:start + 140]:
+            return False
+        end = start + len(window)
+    return True
+
+
+def evidence_error(run, content_of):
+    if not run["log"].strip():
+        return "no hook log to check for lookup failures"
+    for memory in run["memories"]:
+        text = content_of(memory["id"])
+        if text is None:
+            return f'memory {memory["id"]} is not in the store'
+        if not matches_snippet(memory["content"], text):
+            return f'memory {memory["id"]} shows text that does not match its stored content'
+
+
+def controls_for(case):
+    return ("off", "phrase-only" if case["kind"] == "name" else "name-only")
+
+
+def judge_twin(case, runs, content_of):
+    """(PASS | INCONCLUSIVE | FAIL, why) for the five runs of one message.
 
     `content_of(id)` gives the stored text of a memory by the eight characters the hook prints.
     """
-    runs = (("first run with the lookups on", on1), ("run with the lookups off", off),
-            ("second run with the lookups on", on2))
-    bad = [f"the {which} was not a good run ({'; '.join(run['failures'])})" for which, run in runs if not run["ok"]]
+    if runs.keys() != LOOKUP_RUNS.keys():
+        return "FAIL", "expected both lookups twice, each lookup alone and both off"
+    bad = [f"{which} was not a good run ({'; '.join(run['failures'])})" for which, run in runs.items() if not run["ok"]]
     if bad:
         return "FAIL", "; ".join(bad)
-    if len({run["transcript_sha256"] for _, run in runs}) != 1:
-        return "FAIL", "the three runs were not handed the same transcript"
-    labelled = [memory for memory in off["memories"] if memory["on"] is not None]
-    if labelled:
-        return "FAIL", f'on="{labelled[0]["on"]}" was printed with both lookups switched off'
+    if len({run["transcript_sha256"] for run in runs.values()}) != 1:
+        return "FAIL", "the runs were not handed the same transcript"
+    controls = controls_for(case)
     wanted, fallback = set(case["labels"]), set(case.get("fallback", ()))
-    for which, run in (runs[0], runs[2]):
+    for which, run in runs.items():
+        if which in controls and not run["memories"]:
+            return "FAIL", f"{which} showed no memories from ordinary recall"
+        error = evidence_error(run, content_of)
+        if error:
+            return "FAIL", f"{which}: {error}"
         for memory in run["memories"]:
             label = memory["on"]
             if label is None:
                 continue
+            if which in controls:
+                return "FAIL", f'{which} printed on="{label}" with the {case["kind"]} lookup switched off'
             if label in case.get("forbidden", ()):
-                return "FAIL", f'on="{label}" in the {which}: the documents say that is not looked up here'
+                return "FAIL", f'on="{label}" in {which}: the documents say that is not looked up here'
             if label not in wanted | fallback:
-                return "FAIL", f'on="{label}" in the {which} is not a name or phrase of this message'
-            text = content_of(memory["id"])
-            if text is None:
-                return "FAIL", f'memory {memory["id"]} is shown on="{label}" and is not in the store'
-            if not holds(label, text):
+                return "FAIL", f'on="{label}" in {which} is not a name or phrase of this message'
+            if not holds(label, memory["content"]):
                 return "FAIL", f'memory {memory["id"]} is shown on="{label}" and does not hold those words'
-    def brought(run):
-        return {memory["id"] for memory in run["memories"] if memory["on"] in wanted}
-    without = {memory["id"] for memory in off["memories"]}
-    gain = sorted((brought(on1) & brought(on2)) - without)
+
+    def brought(which):
+        return {(m["id"], m["on"]) for m in runs[which]["memories"] if m["on"] in wanted}
+
+    first, second, alone = brought("on-1"), brought("on-2"), brought(case["kind"] + "-only")
+    ordinary = [memory for which in controls for memory in runs[which]["memories"]]
+    without = {memory["id"] for memory in ordinary}
+    gain = sorted((mid, label) for mid, label in first & second & alone if mid not in without)
     if gain:
-        label = next(memory["on"] for memory in on1["memories"] if memory["id"] == gain[0])
-        return "PASS", (f'memory {", ".join(gain)} shown on="{label}" both times the lookups were on, '
-                        "and not at all with them off")
-    slow = sorted(set(on1["slow"]) | set(on2["slow"]))
-    if slow:
-        return "INCONCLUSIVE", "a lookup did not finish in its time (the hook's log: " + "; ".join(slow) + ")"
-    if brought(on1) != brought(on2):
+        shown = ", ".join(f'{mid} on="{label}"' for mid, label in gain)
+        return "PASS", f"{shown} with both lookups and with the {case['kind']} lookup alone, absent in both controls"
+    if first != second:
         return "INCONCLUSIVE", "the two runs with the lookups on showed different memories under the label"
-    if brought(on1):
-        return "INCONCLUSIVE", "recall without the lookups showed the same memory, so the lookup added nothing here"
-    used = [memory["on"] for memory in on1["memories"] if memory["on"] in fallback]
+    if first != alone:
+        return "INCONCLUSIVE", f"the {case['kind']} lookup alone showed different memories under the label"
+    if first:
+        return "INCONCLUSIVE", "ordinary recall showed the same memory, so the lookup added nothing here"
+    used = [memory["on"] for memory in runs["on-1"]["memories"] if memory["on"] in fallback]
     if used:
         return "INCONCLUSIVE", f'only the fallback on="{used[0]}" was shown: the full name found nothing'
-    if any(holds(label, content_of(memory["id"]) or "") for memory in off["memories"] for label in wanted):
+    if any(holds(label, memory["content"]) for memory in ordinary for label in wanted):
         return "INCONCLUSIVE", "recall without the lookups already showed a memory that holds the words"
-    return "INCONCLUSIVE", "nothing was shown under the label: no memory that holds the words was near enough"
+    return "INCONCLUSIVE", "nothing was shown under the label"
 
 
-def judge_single(case, run):
+def judge_single(case, run, content_of):
     """(PASS | FAIL, why) for a message whose promise does not need a second run."""
     if not run["ok"]:
         return "FAIL", "not a good run (" + "; ".join(run["failures"]) + ")"
+    error = evidence_error(run, content_of)
+    if error:
+        return "FAIL", error
     lines = run["additional_context"].split("\n")
     if case["expect"] == "header-only":
         if len(lines) == 1 and not run["memories"]:
@@ -316,13 +357,15 @@ def verdict(twins, singles):
     failed = [f"{name} ({shape}): {why}" for name, _, shape, result, why in twins if result == "FAIL"]
     failed += [f"{name} ({shape}): {why}" for name, shape, result, why in singles if result != "PASS"]
     lines, proved = [], True
-    for kind, lookup in (("name", "name lookup"), ("phrase", "quoted-phrase lookup")):
-        passed = sorted({f"{name} ({shape})" for name, k, shape, result, _ in twins if k == kind and result == "PASS"})
-        if passed:
-            lines.append(f"The {lookup} was shown to bring a memory in: " + ", ".join(passed) + ".")
-        else:
-            proved = False
-            lines.append(f"The {lookup} was NOT shown to bring a memory in any case. That is not a pass.")
+    for shape in SHAPES:
+        for kind, lookup in (("name", "name lookup"), ("phrase", "quoted-phrase lookup")):
+            passed = sorted(name for name, k, payload, result, _ in twins
+                            if k == kind and payload == shape and result == "PASS")
+            if passed:
+                lines.append(f"{shape}: the {lookup} brought in a memory in " + ", ".join(passed) + ".")
+            else:
+                proved = False
+                lines.append(f"{shape}: the {lookup} was NOT shown to bring a memory in any case.")
     lines += ["FAILED " + line for line in failed] or ["Nothing failed."]
     return proved and not failed, lines
 
@@ -339,7 +382,8 @@ def table(rows):
     def fmt(line):
         return "  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip() + (
             "  " + line[len(head)] if len(line) > len(head) else "")
-    return "\n".join([fmt(head), fmt(tuple("-" * width for width in widths))] + [fmt(line) for line in body])
+    note = "Only the Claude Code payload exercises previous-turn recall. The session clock reads both transcripts."
+    return "\n".join([fmt(head), fmt(tuple("-" * width for width in widths)), *map(fmt, body), note])
 
 
 class Hooks:
@@ -386,21 +430,24 @@ def before_picture(hooks, messages):
 
 def use(hooks, messages, content_of):
     """Every case under both payloads. Returns (may pass, the lines that say why, the report)."""
-    twins, singles = [], []
+    twins, singles, controls = [], [], {}
     for shape in SHAPES:
         for case in messages["twins"]:
-            runs = [hooks.run(case["case"], shape, run, case["message"], dict(case["settings"], **extra))
-                    for run, extra in (("on-1", {}), ("off", OFF), ("on-2", {}))]
-            result, why = judge_twin(case, runs[0], runs[1], runs[2], content_of)
+            runs = {run: hooks.run(case["case"], shape, run, case["message"], dict(case["settings"], **extra))
+                    for run, extra in LOOKUP_RUNS.items()}
+            result, why = judge_twin(case, runs, content_of)
             twins.append((case["case"], case["kind"], shape, result, why))
+            if result == "INCONCLUSIVE":
+                controls[case["case"], shape] = {which: runs[which]["additional_context"] for which in controls_for(case)}
         for case in messages["singles"]:
             run = hooks.run(case["case"], shape, "once", case["message"], {})
-            result, why = judge_single(case, run)
+            result, why = judge_single(case, run, content_of)
             singles.append((case["case"], shape, result, why))
     ok, lines = verdict(twins, singles)
     seconds = sorted(row["seconds"] for row in hooks.rows)
     report = dict(passed=ok, runs=len(hooks.rows), slowest_seconds=seconds[-1], median_seconds=seconds[len(seconds) // 2],
-                  twins=[dict(case=name, kind=kind, payload=shape, verdict=result, why=why)
+                  twins=[dict(case=name, kind=kind, payload=shape, verdict=result, why=why,
+                              controls=controls.get((name, shape), {}))
                          for name, kind, shape, result, why in twins],
                   singles=[dict(case=name, payload=shape, verdict=result, why=why)
                            for name, shape, result, why in singles], summary=lines)
@@ -409,6 +456,10 @@ def use(hooks, messages, content_of):
 
 def summary(twins_report, singles_report, lines):
     out = ["", "Verdicts:"]
-    out += [f"  {item['verdict']:13s} {item['case']} ({item['payload']}): {item['why']}" for item in twins_report]
+    for item in twins_report:
+        out.append(f"  {item['verdict']:13s} {item['case']} ({item['payload']}): {item['why']}")
+        for which, context in item["controls"].items():
+            out.append(f"Ordinary recall for {item['case']} ({item['payload']}, {which})")
+            out.append(context)
     out += [f"  {item['verdict']:13s} {item['case']} ({item['payload']}): {item['why']}" for item in singles_report]
     return "\n".join(out + [""] + lines)
