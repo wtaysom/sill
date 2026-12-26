@@ -53,18 +53,33 @@ async def test_batch_accepts_mixed_ids_and_keeps_whole_uuid_semantics(client):
 
 
 @pytest.mark.asyncio
+async def test_pasted_prefixes_accept_outer_whitespace_and_uuid_dashes(client):
+    assert await server._dispatch_tool(client, "recall_by_id", {"memory_id": " \tFFFFFFFF\n"}) == LAST
+    # A prefix may stop partway through a group or on the dash itself.
+    for end in range(10, 36):
+        prefix = str(OTHER)[:end].upper()
+        args = {"memory_ids": ["  ab123456-0000 ", prefix + "\n", f" {LAST} "]}
+        assert await server._dispatch_tool(client, "recall_batch", args) == [FIRST, OTHER, LAST]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad, reason", [
     ("01234567", "No memory matches.*01234567.*full UUID"),
+    ("ffffffff-0000", "No memory matches prefix ffffffff-0000. Check the id or pass the full UUID."),
     ("ab123456", "More than one memory matches.*ab123456.*longer prefix.*full UUID"),
+    ("ab123456-", "More than one memory matches.*ab123456-.*longer prefix.*full UUID"),
     ("abcdef0", "at least 8 hexadecimal"), ("abcd-1234", "at least 8 hexadecimal"),
+    ("ab123456--0", "at least 8 hexadecimal"), ("ab123456-00-00", "at least 8 hexadecimal"),
+    ("ab123456 0", "at least 8 hexadecimal"),
     ("ab12345g", "at least 8 hexadecimal"), ("a" * 33, "at least 8 hexadecimal"),
     (None, "at least 8 hexadecimal"),
 ])
 async def test_bad_prefix_identified_before_either_read_or_any_partial_batch(client, bad, reason):
     with pytest.raises(ValueError, match=reason):
         await server._dispatch_tool(client, "recall_by_id", {"memory_id": bad})
-    with pytest.raises(ValueError, match=reason):
+    with pytest.raises(ValueError, match=reason) as refused:
         await server._dispatch_tool(client, "recall_batch", {"memory_ids": [str(FIRST), bad]})
+    assert str(bad) in str(refused.value)
     client.recall_by_id.assert_not_awaited()
     client.recall_batch.assert_not_awaited()
 

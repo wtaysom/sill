@@ -166,86 +166,136 @@ def _passage_rows(prompt, deadline):
         return []
 
 
-def _phrase_snippet(content, phrases, terms=()):
-    """Keep the ordinary excerpt when it shows each title intact. Only
-    settle for separate words when the memory itself has no such title."""
+def _question_window(hits, spans, length, width=140):
+    """Earliest free window containing the most distinct question words.
+
+    A window first gains a word when its right edge reaches that word's
+    end. Only those positions and the beginning of each gap need testing.
+    """
+    best, most = None, 0
+    for (_, left), (right, _) in zip(spans, spans[1:] + [(length, length)]):
+        first = 0
+        for i, (a, b, _) in enumerate(hits):
+            if a < left:
+                first = i + 1
+                continue
+            if b > right:
+                break
+            start = max(left, b - width)
+            while first <= i and hits[first][0] < start:
+                first += 1
+            score = len({word for _, _, word in hits[first:i + 1]})
+            if score > most:
+                # Keep every counted word inside, with a third of the spare room before
+                # the first and the rest after the last: an answer often follows its words.
+                spare = width - (b - hits[first][0])
+                begin = max(left, hits[first][0] - spare // 3)
+                finish = min(begin + width, right)
+                best, most = (max(left, min(begin, finish - width)), finish), score
+    return best
+
+
+def _title_windows(flat, titles, name):
+    """Reserve the opening and any name window before placing the titles."""
+    spans = [(0, 120)]
+    name_match = None
+    name_windows = []
+    if name:
+        name_match = re.search(re.escape(name), flat, re.I)
+        if name_match and name_match.start() < 120 < name_match.end():
+            spans.append((name_match.start(), name_match.start() + 140))
+        else:
+            terms = [name] if name_match else name.split()
+            name_windows = core.focus_windows(flat, terms)[1:]
+            spans.append(name_windows[0])
+
+    for a, b in titles:
+        if any(start <= a and b <= end for start, end in spans):
+            continue
+        # Leave twice as much context after the title as before it.
+        start = min(a, max(120, a - (140 - (b - a)) // 3))
+        spans.append((start, min(len(flat), start + 140)))
+
+    if len(spans) == 2:
+        spans.extend(name_windows[1:])
+    if len(spans) <= 3:
+        return spans
+
+    # Several distant titles can exhaust both windows. Reserve the
+    # literal matches first, shortening the opening only if necessary.
+    matches = titles.copy()
+    room = 406 - sum(b - a + 3 for a, b in matches)
+    if name_match and len(name) + 3 < room:
+        matches.append(name_match.span())
+        room -= len(name) + 3
+    head = min(120, room)
+    margin = (room - head) // len(matches)
+    return [(0, head)] + [(max(0, a - margin // 3), b + margin - margin // 3) for a, b in matches]
+
+
+def _phrase_snippet(content, phrases, sentence="", name=None):
+    """Show the opening, intact titles and the densest parts of the answer."""
     flat = " ".join((content or "").split())
     if len(flat) <= 400:
         return flat
-    spans = core.focus_windows(flat, terms)
 
-    def visible(hit):
-        return any(a <= hit[0] and hit[1] <= b for a, b in spans)
-
-    def find(term):
-        # Check word boundaries in the memory itself. A cut through a
-        # longer word at the edge of a window can look like a match.
-        first = None
-        for match in re.finditer(rf"(?<!\w){re.escape(term)}(?!\w)", flat, re.I):
-            if visible(match.span()):
-                return match.span()
-            if first is None:
-                first = match.span()
-        return first
-
-    whole, separate = [], []
+    question = _hint_words(sentence)
+    titles, scattered = [], set()
     for phrase in phrases:
-        if hit := find(" ".join(phrase.split())):
-            whole.append(hit)
+        words = _hint_words(phrase)
+        question -= words
+        title = " ".join(phrase.split())
+        match = re.search(rf"(?<!\w){re.escape(title)}(?!\w)", flat, re.I)
+        if match:
+            titles.append(match.span())
         else:
-            for word in re.findall(r"[\w'’-]+", phrase):
-                if hit := find(word):
-                    separate.append(hit)
-    hits = list(dict.fromkeys(whole + separate))
-    if all(visible(hit) for hit in hits):
-        return " … ".join(flat[a:b] for a, b in spans)
+            scattered.update(words)
+    question.update(scattered)
 
-    def excerpt(spans):
-        merged = []
-        for start, end in sorted(spans):
-            if merged and start <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-            else:
-                merged.append((start, end))
-        return " … ".join(flat[a:b] for a, b in merged)
+    spans = _title_windows(flat, titles, name)
+    if len(spans) < 3:
+        # Use offsets in the original text. A window edge can cut a word
+        # in two, and a fragment must never score as a whole word.
+        forms = {word.casefold(): root for word in extract_keywords(flat, max_keywords=len(flat))
+                 if (root := _hint_word(word)) in question}
+        hits = [(m.start(), m.end(), word) for m in re.finditer(r"\b\w+(?:-+\w+)*\b", flat)
+                if (word := forms.get(m[0].casefold()))]
+        if not hits:
+            for a, b in core.focus_windows(flat, core.extract_keywords(sentence))[1:]:
+                if len(spans) < 3 and all(b <= start or a >= end for start, end in spans):
+                    spans.append((a, b))
+        while hits and len(spans) < 3:
+            # The next window is for question words the excerpt does not show yet.
+            # Once it shows them all, a free stretch that repeats some will do.
+            shown = {word for a, b, word in hits if any(start <= a and b <= end for start, end in spans)}
+            fresh = [hit for hit in hits if hit[2] not in shown]
+            window = _question_window(fresh, sorted(spans), len(flat)) if fresh else None
+            if not window:
+                window = _question_window(hits, sorted(spans), len(flat))
+            if not window:
+                break
+            spans.append(window)
+        if len(spans) == 1:
+            return core.focus_snippet(flat, [])
 
-    # Save the richer of the two keyword windows first, then the opening.
-    # Use offsets so overlapping windows and literal ellipses are harmless.
-    def relevance(span):
-        piece = flat[span[0]:span[1]].lower()
-        return sum(term.lower() in piece for term in terms)
-
-    opening, *windows = spans
-    windows.sort(key=relevance, reverse=True)
-    windows.insert(1, opening)
-    # Even four 90-character titles fit. Their scattered words, each
-    # with its own separator, may not. Reserve the intact titles first.
-    limit = 406  # 120 + 2 * 140 characters plus two separators
-    kept = []
-    for span in hits + windows:
-        if len(excerpt(kept + [span])) <= limit:
-            kept.append(span)
-
-    # As in focus_windows, allow more room after the title than before.
-    room = (limit - len(excerpt(kept))) // len(hits)
-    before = room // 3
-    context = [(max(0, a - before), b + room - before) for a, b in hits if (a, b) in kept]
-    return excerpt(kept + context)
+    # A title may straddle the opening or overlap another title.
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return " … ".join(flat[a:b] for a, b in merged)
 
 
 def _memory_snippet(content, keywords, name, phrases, passage, phrase_context=None):
-    """Use the same keyword windows whether recall or a phrase added the row."""
-    if not phrases and isinstance(name, str) and name.strip():
+    if phrases:
+        return _phrase_snippet(content, phrases, phrase_context or "", name)
+    if isinstance(name, str) and name.strip():
         whole = name.strip().lower() in re.sub(r"\s+", " ", content or "").lower()
         terms = [name.strip()] if whole else name.split()
         return core.focus_snippet(content, terms)
-    # During passage recall an added row has the sentence around the
-    # quotation in place of a passage. Otherwise use the message's keywords.
-    part = passage or (phrase_context if keywords is None else None)
-    terms = core.extract_keywords(part) if part else (keywords or [])
-    if phrases:
-        return _phrase_snippet(content, [*phrases, name] if name else phrases, terms)
-    return core.focus_snippet(content, terms)
+    return core.focus_snippet(content, core.extract_keywords(passage) if passage else (keywords or []))
 
 
 def _lookup(kind, deadline, literal=False):
@@ -367,9 +417,11 @@ def query_memories_vector(prompt, keywords=None):
     for row in rows:
         content = contents.get(row['id'], row['content'])
         # Keep phrase labels on restored ordinary previews too.
-        phrases = phrase_labels.get(row['id'])
+        labels = phrase_labels.get(row['id'], {})
+        phrases = list(labels)
+        context = " ".join(dict.fromkeys(labels.values()))
         name = named.get(row['id']) if row.get('name') else None
-        snippet = _memory_snippet(content, keywords, name, phrases, row.get('passage_text'), row.get('phrase_context'))
+        snippet = _memory_snippet(content, keywords, name, phrases, row.get('passage_text'), context)
         result = dict(row, content=snippet)
         if previous:
             result['used_previous'] = True
@@ -457,21 +509,22 @@ def search_episodic_memory(query: str) -> list[dict]:
         return []
 
 
+def _hint_word(word: str) -> str:
+    """Light English inflection matching for display only, never the search."""
+    word = word.casefold()
+    if len(word) > 3 and not word.endswith("ss"):
+        # Plurals can have another ending (evenings). Leave at least
+        # three letters, so ring and rings both keep the whole root.
+        word = word.removesuffix("s")
+        word = re.sub(r"(?<=...)(?:e?ing|ed|e)$", "", word)
+        if len(word) > 3:
+            word = re.sub(r"([bdgmnprt])\1$", r"\1", word)  # dropped
+            word = re.sub(r"y$", "i", word)                 # memory, memories
+    return word
+
+
 def _hint_words(text: str) -> set[str]:
-    """Light English inflection matching for the label only, never the search."""
-    words = set()
-    for word in extract_keywords(text, max_keywords=len(text)):
-        word = word.casefold()
-        if len(word) > 3 and not word.endswith("ss"):
-            # Plurals can have another ending (evenings). Leave at least
-            # three letters, so ring and rings both keep the whole root.
-            word = word.removesuffix("s")
-            word = re.sub(r"(?<=...)(?:e?ing|ed|e)$", "", word)
-            if len(word) > 3:
-                word = re.sub(r"([bdgmnprt])\1$", r"\1", word)  # dropped
-                word = re.sub(r"y$", "i", word)                 # memory, memories
-        words.add(word)
-    return words
+    return {_hint_word(word) for word in extract_keywords(text, max_keywords=len(text))}
 
 
 def _passage_hint(text: str, width: int = 60, *, content: str = "") -> str:

@@ -140,9 +140,9 @@ def extract_quoted_phrases(text, limit: int = QUOTED_CALLS) -> list[tuple[str, s
 
 
 def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = QUOTED_CALLS,
-                *, labels: dict[str, list[str]] | None = None) -> list[dict]:
-    """Return additions only. If supplied, `labels` collects all qualifying phrases
-    by memory id, including for rows already shown and matches after the last addition.
+                *, labels: dict[str, dict[str, str]] | None = None) -> list[dict]:
+    """Return additions only. For each memory id, `labels` maps each qualifying
+    phrase to its sentence, even on rows already shown or after the last addition.
 
     Each phrase is looked up alone with `words(phrase, context=sentence)`: in
     production recall_core.word_rows with `literal`, bound to the hook's
@@ -174,7 +174,7 @@ def quoted_rows(text, words, shown=(), limit: int = QUOTED_SHOW, lookups: int = 
             if row["score"] < QUOTED_FLOOR:
                 continue
             if labels is not None:
-                labels.setdefault(row["id"], []).append(phrase)
+                labels.setdefault(row["id"], {})[phrase] = sentence
             if row["id"] not in seen:
                 seen.add(row["id"])
                 out.append(dict(row, name=phrase, phrase_context=sentence))

@@ -374,19 +374,27 @@ exchange if the heading mentions it. A phrase can appear alongside
 another label, including a passage from a long message. Each label
 shows up to 60 characters.
 
-For a long memory labelled with a phrase, the hook starts with the
-opening and up to two stretches of text around keywords from your
-message. During passage recall it uses the keywords of the passage that
-found the memory, or the sentence containing the phrase if the phrase
-search alone found it.
+For a memory longer than 400 characters with a phrase label, the hook
+uses the sentence where you quoted the phrase. This works the same way
+for short and long messages, even if recall already found the memory.
 
-If the memory contains the phrase intact, the assistant sees it intact,
-even if the same words appear separately earlier on. Only when the
-words never occur together does the hook look for them separately.
-If the original selection misses the phrase, the hook makes room for
-it alongside the stretch with the most matching keywords. It also
-looks for a name if the row carries both labels. The selection fits
-in 406 characters, so several matches can leave little surrounding text.
+The assistant sees the opening 120 characters and up to two stretches
+of 140 characters each. A phrase in the opening leaves both stretches
+free. If it first appears later, one stretch starts a little before
+it to show what follows. A name on the same row keeps its own stretch.
+Several titles can leave less room for the opening and surrounding
+text. The whole excerpt fits in 406 characters.
+
+For the remaining space, the hook counts distinct keywords from that
+sentence. It treats forms such as “settle” and “settled” alike. It
+counts the words of the phrase itself only if they never appear
+together in the memory. It picks the stretch with the most different
+keywords, taking the earliest in a tie, and leaves most of the
+stretch's spare room after those keywords, where an answer usually
+is. If there's room for a second stretch, it counts only keywords the
+excerpt does not show yet. Once it shows them all, it counts them all
+again. If no keywords match, it uses the ordinary excerpt for that
+sentence. The assistant sees the pieces in reading order.
 
 The assistant can read the full memory by passing the eight characters
 after `id=` to the MCP tool `recall_by_id`, or several such IDs to

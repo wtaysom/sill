@@ -764,13 +764,13 @@ def test_a_phrase_excerpt_must_keep_a_title_that_the_memory_holds_intact():
     assert verdict == "FAIL" and "intact" in why
 
 
-def test_the_grader_checks_each_piece_when_a_phrase_needs_three_windows(prompt_hook):
+def test_the_grader_checks_each_piece_of_a_phrase_excerpt(prompt_hook):
     gap = "The vestry reviewed the accounts. " * 20
-    note = gap.join(["Opening. ", "Reckoning. ", "Winter. ", "Coal. ", "End."])
+    note = gap.join(["Opening. Reckoning. ", "Winter. ", "Coal. ", "End."])
     store = {**STORE, COAL[0]: note}
     excerpt = prompt_hook.head()._phrase_snippet(note, [COAL[2]])
     assert use.holds(COAL[2], excerpt)
-    for shown, expected in [(excerpt, "PASS (brought in)"), (excerpt.replace("Winter.", "Winter!"), "FAIL")]:
+    for shown, expected in [(excerpt, "PASS (brought in)"), (excerpt.replace("Winter", "Winter!"), "FAIL")]:
         on = good((COAL[0], shown, COAL[2]))
         assert use.judge_twin(PHRASE, runs_for(PHRASE, on, good(*ROTA), on), store.get)[0] == expected
 
@@ -818,7 +818,7 @@ def test_the_hook_excerpts_the_long_note_for_its_title_and_answer(prompt_hook, m
     run = use.read_output(raw(printed, shape="codex"))
     shown = run["memories"][0]["content"]
     assert all(answer in shown for answer in answers)
-    assert shown == core.focus_snippet(NOTE, core.extract_keywords(message))
+    assert shown.startswith(NOTE[:120]) and title in shown.lower() and len(shown) <= 406
     assert use.judge_single(NOTE_CASE, run, {"aaaaaaaa": NOTE}.get)[0] == "PASS"
 
 

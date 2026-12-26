@@ -401,14 +401,54 @@ def test_restoring_an_ordinary_preview_keeps_its_phrase_label(prompt_hook, monke
 FILLER = "The vestry reviewed the pattern books. " * 20
 
 
-@pytest.mark.parametrize("passage", [None, "How many bolts of linen did we buy?"])
-def test_a_title_in_the_opening_keeps_the_ordinary_answer_window(prompt_hook, passage):
-    hook = prompt_hook.head()
-    note = 'Note titled "Hedgerow Arithmetic". ' + FILLER + "We bought 17 bolts of linen."
-    keywords = ["pattern"] if passage else ["hedgerow", "arithmetic", "bolts", "linen"]
-    ordinary = core.focus_snippet(note, core.extract_keywords(passage) if passage else keywords)
-    assert "17 bolts" in ordinary
-    assert hook._memory_snippet(note, keywords, None, ["hedgerow arithmetic"], passage) == ordinary
+@pytest.mark.parametrize("own", [(), (HELD,)])
+def test_a_title_in_the_opening_leaves_room_for_the_number_of_bags(prompt_hook, monkeypatch, own):
+    hook, _ = wired(prompt_hook, monkeypatch, own=own)
+    note = ('Note titled "Winter coal reckoning": the vestry stove burned 31 sacks between Advent and Candlemas last '
+            'year, which was more than the sexton expected. The chimney was swept in October and the sweep found a '
+            'jackdaw nest above the register plate. Canon Finch asked that the grate be blackleaded before Advent '
+            'Sunday and that the scuttle be kept in the porch, not the vestry, because of the dust on the surplices. '
+            'The choir now rehearses on Thursdays as well, so the stove is lit one more evening a week than it was. '
+            'We settled on ordering 38 bags this year from Brackwell Fuels, in two loads, the first before All Saints.')
+    message = 'What did we settle in "winter coal reckoning" about how many bags to order this year?'
+    monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
+    row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert len(note) == 619
+    assert row["content"].startswith(note[:120]) and "38 bags" in row["content"]
+
+
+@pytest.mark.parametrize("already_shown", [True, False])
+@pytest.mark.parametrize("long_message", [True, False])
+@pytest.mark.parametrize("length", [606, 653])
+def test_the_quoted_sentence_steers_both_routes_even_after_unrelated_sentences(
+        prompt_hook, monkeypatch, already_shown, long_message, length):
+    hook, _ = wired(prompt_hook, monkeypatch, own=(HELD,) if already_shown else ())
+    note = ('Note titled "Winter coal reckoning". The sacristan kept a tally of the stove through Advent and Candlemas '
+            'and found the old figure no guide. Last winter the choir began to rehearse on Thursdays as well, so the '
+            'stove is lit on four evenings and not three, and the verger says the damp corner of the bunker spoiled a '
+            'sack. Loose coal by the ton would be cheaper, but the bunker cannot take it and the sacks are easier to '
+            'carry up the steps from the lane. After some talk the churchwardens settled on 38 bags from Brackwell '
+            'Fuels, in two loads, the first before the patronal festival and the second in the new year, and the '
+            'treasurer is to pay on delivery.')
+    if length == 606:
+        note = note.partition("and the second")[0] + "and the second in spring."
+    assert len(note) == length
+    monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
+    question = 'In "winter coal reckoning" how many bags did the churchwardens settle on?'
+    earlier = ("I am putting together the agenda for the parish council on Tuesday and the vicar wants the heating "
+               "item first, ahead of the flower rota and the organ fund. Hester thinks the minutes are in the blue folder. ")
+    if long_message:
+        hook._passage_rows = lambda *_: [dict(HELD if already_shown else ROW, passage_text=earlier)]
+    excerpts = []
+    for prefix in ("", earlier):
+        message = prefix + question + (" " + FILLER * 3 if long_message else "")
+        rows = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+        row = rows[-1]
+        assert row["id"] == HELD["id"] and row["phrases"] == ["winter coal reckoning"]
+        assert row["content"].startswith(note[:120])
+        assert "settled on 38 bags" in hook.format_results(rows, [], log_ids=False)
+        excerpts.append(row["content"])
+    assert excerpts[0] == excerpts[1]
 
 
 @pytest.mark.parametrize("own", [(), (HELD,)])
@@ -434,33 +474,85 @@ def test_an_intact_title_must_be_whole_words_even_when_the_opening_looks_similar
     assert "Hedgerow Arithmetic. We counted 17 bolts." in snippet
 
 
+def test_a_title_crossing_the_opening_is_never_split(prompt_hook):
+    note = "a" * 114 + " Hedgerow Arithmetic. We counted 17 bolts. " + FILLER
+    snippet = prompt_hook.head()._phrase_snippet(note, ["hedgerow arithmetic"])
+    assert snippet.startswith(note[:155]) and len(snippet) <= 406
+
+
 @pytest.mark.parametrize("title", ["hedgerow arithmetics", "hedgerow arithmetic"])
 def test_ordinary_windows_stay_when_every_available_word_is_visible(prompt_hook, title):
     note = "Arithmetic for the hedgerow. " + FILLER
     assert prompt_hook.head()._phrase_snippet(note, [title]) == core.focus_snippet(note, [])
 
 
-def test_even_four_titles_with_six_scattered_words_each_fit_the_excerpt_limit(prompt_hook):
-    # 90 characters per title. With a separator between every word the hits alone would take 409.
+def test_without_question_words_use_the_ordinary_windows_for_that_sentence(prompt_hook, monkeypatch):
+    hook, _ = wired(prompt_hook, monkeypatch, own=(HELD,))
+    note = FILLER.join(["Winter coal reckoning. ", "Last winter. ", "Loose coal. ", "End."])
+    monkeypatch.setattr(core, "full_contents", lambda *a, **kw: {HELD["id"]: note})
+    sentence = 'What did we settle in "winter coal reckoning" this year?'
+    message = "The vestry reviewed the pattern books. " + sentence
+    row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
+    assert row["content"] == core.focus_snippet(note, core.extract_keywords(sentence))
+    assert "Last winter" in row["content"] and "Loose coal" in row["content"]
+
+
+def test_repeated_words_of_an_intact_title_cannot_outscore_the_question(prompt_hook):
+    note = FILLER.join(["Winter coal reckoning. ", "Winter came early. Coal needed a reckoning. ",
+                        "Coal for the winter. ", "We bought 38 sacks. ", "We paid by cheque."])
+    question = 'In "winter coal reckoning" how many sacks and did we use a cheque?'
+    snippet = prompt_hook.head()._phrase_snippet(note, ["winter coal reckoning"], question)
+    assert "38 sacks" in snippet and "paid by cheque" in snippet
+    assert "Winter came early" not in snippet and "Coal for the winter" not in snippet
+
+
+def test_the_second_window_goes_to_question_words_not_yet_shown(prompt_hook):
+    # Two stretches hold the same two question words and a third holds the only other one.
+    # Picking the two thickest stretches would show two words twice and never the third.
+    note = FILLER.join(["Hedgerow arithmetic. ", "The ledger lists the stakes and the binders. ",
+                        "Stakes and binders were counted again. ", "The billhook is kept in the porch."])
+    question = 'In "hedgerow arithmetic" where is the billhook, and how many stakes and binders?'
+    snippet = prompt_hook.head()._phrase_snippet(note, ["hedgerow arithmetic"], question)
+    assert "stakes and the binders" in snippet and "billhook is kept in the porch" in snippet
+    assert "counted again" not in snippet and len(snippet) <= 406
+
+
+def test_a_question_window_shows_what_follows_its_words(prompt_hook):
+    # The answer comes after the word the question shares with the note, so a window
+    # that ended on that word would stop short of it.
+    note = FILLER.join(["Hedgerow arithmetic. ", "The billhook hangs on the third peg in the north porch, behind the door. "]) + FILLER
+    snippet = prompt_hook.head()._phrase_snippet(note, ["hedgerow arithmetic"], 'In "hedgerow arithmetic" where does the billhook hang?')
+    assert "billhook hangs on the third peg in the north porch" in snippet and len(snippet) <= 406
+
+
+def test_four_long_titles_stay_intact_even_when_the_opening_has_to_be_shorter(prompt_hook):
     titles = [" ".join([f"entry{i:010d}", *(f"word{i:09d}{j}" for j in range(5))]) for i in range(4)]
     assert all(len(title) == 90 for title in titles)
-    note = (" " + FILLER).join(" ".join(titles).split())
+    note = (" " + FILLER).join(["Opening.", *titles])
     snippet = prompt_hook.head()._phrase_snippet(note, titles)
-    assert all(title.split()[0] in snippet for title in titles)
+    assert snippet.startswith("Opening.") and all(title in snippet for title in titles)
     assert len(snippet) <= 406
 
 
-@pytest.mark.parametrize("passage", [None, "What dye was used for the linen bolts?"])
-def test_making_room_for_a_late_phrase_keeps_the_richer_keyword_window(prompt_hook, passage):
-    hook = prompt_hook.head()
-    note = FILLER.join(["Stock ledger. ", "Blue dye. ", "We bought 17 bolts of linen. ", "Hedgerow Arithmetic."])
-    keywords = ["pattern"] if passage else ["dye", "bolts", "linen"]
-    ordinary = core.focus_snippet(note, core.extract_keywords(passage) if passage else keywords)
-    assert "Blue dye" in ordinary and "17 bolts" in ordinary and "Hedgerow" not in ordinary
-    snippet = hook._memory_snippet(note, keywords, None, ["hedgerow arithmetic"], passage)
-    assert ordinary.split(" … ")[-1] in snippet and snippet.endswith("Hedgerow Arithmetic.")
-    assert snippet.startswith(note[:120]) and "Blue dye" not in snippet
+def test_a_late_phrase_leaves_the_earliest_window_with_the_most_distinct_question_words(prompt_hook):
+    note = FILLER.join(["Stock ledger. ", "Blue dye, dye, dye. ", "We bought 17 bolts of linen. ",
+                        "We bought 21 bolts of linen. ", "Hedgerow Arithmetic."])
+    question = 'In "hedgerow arithmetic" what dye was used for the linen bolt?'
+    snippet = prompt_hook.head()._memory_snippet(note, [], None, ["hedgerow arithmetic"], None, question)
+    assert snippet.startswith(note[:120]) and snippet.endswith("Hedgerow Arithmetic.")
+    assert "17 bolts of linen" in snippet and "21 bolts" not in snippet and "Blue dye" not in snippet
     assert len(snippet) <= 406
+
+
+def test_windows_can_span_distant_words_and_must_not_overlap(prompt_hook):
+    # A window centred on either word misses the other. The two richest
+    # windows would overlap, so the second must come from elsewhere.
+    note = FILLER.join(["Field tally. ", "Oak " + "x" * 122 + " elm birch ash. ", "The cedar."])
+    question = 'In "field tally" compare rye, wheat, barley, oats, flax, pine, oak, elm, birch, ash and cedar.'
+    snippet = prompt_hook.head()._memory_snippet(note, [], None, ["field tally"], None, question)
+    # The last window gives a third of its spare room before its word and the rest after,
+    # as far as the note goes: here to its final full stop.
+    assert snippet == " … ".join([note[:120], note[note.index("Oak"):note.index("Oak") + 140], note[-140:]])
 
 
 @pytest.mark.parametrize("long_message", [False, True])
@@ -482,11 +574,12 @@ def test_a_phrase_label_on_an_existing_row_shows_the_phrase_in_the_excerpt(promp
 @pytest.mark.parametrize("own", [(), (HELD,)])
 def test_a_phrase_excerpt_can_show_separated_words_and_another_phrase(prompt_hook, monkeypatch, own):
     hook, _ = wired(prompt_hook, monkeypatch, own=own)
-    note = FILLER.join(["Opening.", "Reckoning.", "Winter.", "Coal.", "Field tally.", "End."])
+    note = FILLER.join(["Opening. ", "Reckoning. ", "Winter came early. Coal was dear. ", "Field tally. ", "End."])
     monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
-    row, = hook.query_memories_vector('Compare "winter coal reckoning" with "field tally" in the vestry books.')
+    row, = hook.query_memories_vector('Compare "winter coal reckoning" with "field tally".')
     assert row["phrases"] == ["winter coal reckoning", "field tally"]
-    assert all(word in row["content"] for word in ("Reckoning", "Winter", "Coal", "Field tally"))
+    assert all(word in row["content"] for word in ("Winter", "Coal", "Field tally"))
+    assert "Reckoning" not in row["content"]
     assert len(row["content"]) <= 406
 
 
@@ -500,6 +593,25 @@ def test_a_phrase_label_and_a_name_can_both_be_seen(prompt_hook, monkeypatch, na
     assert row["name"] == name and "hedgerow arithmetic" in row["phrases"]
     assert "Hedgerow arithmetic." in row["content"]
     assert "Wren kept the books." in row["content"]
+
+
+@pytest.mark.parametrize("offset", [115, 320])
+def test_a_name_keeps_its_window_even_beside_a_distant_title(prompt_hook, offset):
+    note = ("a" * (offset - 1) + " Tobias Wren kept the books. " + FILLER
+            + "Seventeen bolts of linen. " + FILLER + "Hedgerow arithmetic.")
+    question = 'How many bolts of linen did Tobias Wren enter in "hedgerow arithmetic"?'
+    snippet = prompt_hook.head()._memory_snippet(note, [], "Tobias Wren", ["hedgerow arithmetic"], None, question)
+    assert "Tobias Wren kept the books." in snippet and "Hedgerow arithmetic." in snippet
+    if offset > 120:
+        assert core.focus_snippet(note, ["Tobias Wren"]) in snippet
+    assert len(snippet) <= 406
+
+
+def test_both_name_windows_stay_when_the_title_is_in_the_opening(prompt_hook):
+    note = FILLER.join(["Field tally. ", "Wren counted the stock. ", "The dye was blue. ", "Wren signed."])
+    question = 'What dye did Wren choose in "field tally"?'
+    snippet = prompt_hook.head()._memory_snippet(note, [], "Wren", ["field tally"], None, question)
+    assert snippet == core.focus_snippet(note, ["Wren"])
 
 
 def test_labels_do_not_spend_the_three_places_or_stop_when_they_are_full(prompt_hook, monkeypatch):
@@ -703,14 +815,14 @@ def test_a_long_messages_extra_phrase_row_uses_the_question_around_the_phrase(pr
     assert rows[-1]["id"] == HELD["id"] and "17 bolts" in rows[-1]["content"]
 
 
-def test_an_added_note_uses_the_whole_question_even_when_the_opening_mentions_every_term(prompt_hook, monkeypatch):
+def test_a_question_in_another_sentence_does_not_steer_a_phrase_excerpt(prompt_hook, monkeypatch):
     hook, _ = wired(prompt_hook, monkeypatch, own=())
     note = "Hedgerow arithmetic. We bought 17 bolts of linen. " + FILLER + "The bolts were damaged."
     monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {HELD["id"]: note})
     message = 'The note was "hedgerow arithmetic". How many bolts did we buy?'
     row, = hook.query_memories_vector(message, keywords=core.extract_keywords(message))
-    assert row["content"] == core.focus_snippet(note, core.extract_keywords(message))
-    assert "The bolts were damaged" in row["content"]
+    assert row["content"] == core.focus_snippet(note, [])
+    assert "The bolts were damaged" not in row["content"]
 
 
 def test_a_phrase_matching_a_passage_row_keeps_both_labels_and_adds_no_row(prompt_hook, monkeypatch):
