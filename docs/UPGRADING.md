@@ -8,9 +8,11 @@ embedding model your memories were indexed with.
 
 ## Before you start
 
-Close the apps connected to Sill. Leave [Sill's four Docker
-containers](../README.md#what-gets-installed) running, including the
-database and `maintenance_worker`, which does routine database cleanup.
+Close the apps connected to Sill. This release changes the memory server.
+Each app keeps running the old server until you restart it.
+Leave [Sill's four Docker containers](../README.md#what-gets-installed)
+running, including the database and `maintenance_worker`, which does
+routine database cleanup.
 
 The next two steps apply only if you set these up separately.
 
@@ -20,8 +22,8 @@ The next two steps apply only if you set these up separately.
   stop the `tunnel-client` process for Sill.
 
 In the checkout you installed from, run `git status`. For `On branch main`,
-run `git pull`. For `HEAD detached at v0.3.0`, run `git fetch --tags`
-and then `git checkout v0.3.1`.
+run `git pull`. For `HEAD detached at v0.3.0` or `HEAD detached at v0.3.1`,
+run `git fetch --tags` and then `git checkout v0.3.2`.
 
 ### Find your clients and projects
 
@@ -69,7 +71,7 @@ copies of the relevant files now.
 ./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
 ```
 
-**From v0.3.0 to v0.3.1**, expect `0 pending migrations.` There is no
+**From v0.3.0 or v0.3.1**, expect `0 pending migrations.` There is no
 database change. If the dry run fails or that line is missing or different,
 [stop here](#if-it-stops). Otherwise, review the proposed [hook changes](#hooks)
 and run the same command without `--dry-run`.
@@ -114,7 +116,7 @@ them changes anything.
   the check until you add `--adopt-legacy`.
 
 With `--hooks-for`, it also reports proposed changes to the project's
-hooks. It ends by printing how many migrations are pending.
+hooks. It prints how many migrations are pending.
 
 ## What the upgrade does, in order
 
@@ -140,10 +142,10 @@ backup file. Restart your clients and any tunnel you closed, repeat the
 
 ## If it stops
 
-**Dry run from v0.3.0 to v0.3.1.** Leave `--dry-run` on. Fix any error
+**Dry run from v0.3.0 or v0.3.1.** Leave `--dry-run` on. Fix any error
 it reports. If the count is missing or nonzero, check that you're in the
 right checkout. Look for `Read-only preflight for` in the output and
-check that it names your v0.3.0 database container (`sill_db` by default).
+check that it names your database container (`sill_db` by default).
 Repeat the dry run. Proceed only when it succeeds and prints
 `0 pending migrations.`
 
@@ -160,28 +162,30 @@ the script printed one.
   reported failure and retry.
 - **While closing the database port.** See that section below.
 
-### Returning to v0.3.0
+### Returning to v0.3.0 or v0.3.1
 
 If the upgrade or the [memory check](../README.md#your-first-memory)
 fails, close any clients and tunnel you reopened and keep scheduled
 sessions paused. There is no automatic rollback.
 
 **To go back to the old software**, keep a copy of these steps before
-switching versions. The two releases use the same database schema. If
+switching versions. All three releases use the same database schema. If
 the database is healthy and the upgrade reported zero pending migrations,
 you can keep it and any memories added since the backup.
 
-1. In the same checkout, run `git checkout v0.3.0`. This switches the
-   hook scripts back. It doesn't reinstall the package or replace the
-   running worker.
+1. In the same checkout, return to your previous version with
+   `git checkout v0.3.1` or `git checkout v0.3.0`. This switches the hook
+   scripts back. It doesn't reinstall the package or replace the running
+   worker.
 2. Run that tag's `./upgrade.sh --dry-run` with the same `--client`
    options. Leave off `--hooks-for` so the old script leaves your hook
    settings alone. Stop if the dry run fails or doesn't say
    `0 pending migrations.` Otherwise, repeat without `--dry-run` to
-   reinstall the package and rebuild the worker from v0.3.0.
-3. Check for `Upgrade complete: version 0.3.0`. Undo any unwanted
-   settings edits from your copies, restart your clients and any tunnel,
-   and repeat the memory check before resuming scheduled sessions.
+   reinstall the package and rebuild the worker from that tag.
+3. Check that `Upgrade complete: version` names your old version.
+   Undo any unwanted settings edits from your copies, restart your clients
+   and any tunnel, and repeat the memory check before resuming scheduled
+   sessions.
 
 **If you need to recover data**, `backups/preupgrade-*.sql.gz` contains
 a compressed SQL copy of the database as it was before that run. It
@@ -341,8 +345,8 @@ own; see [embedding profiles](EMBEDDING-PROFILES.md).
 
 ## Hooks
 
-The hooks installed by v0.3.0 run scripts in this checkout. They pick up
-the new code even if their commands stay the same.
+The hooks installed by v0.3.0 or v0.3.1 run scripts in this checkout.
+They pick up the new code even if their commands stay the same.
 
 - **Project hooks.** `--hooks-for` checks both clients' hook files, even
   if you selected just one MCP client. The dry run prints the file path.

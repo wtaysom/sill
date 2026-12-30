@@ -15,7 +15,7 @@ a later reader tell a fact from a plan, and its own conclusions from
 someone else's. [Concepts](docs/concepts.md#a-memory-is-a-speech-act)
 explains the idea.
 
-Version 0.3.1. [Changelog](CHANGELOG.md)
+Version 0.3.2. [Changelog](CHANGELOG.md)
 
 ## What you need
 
@@ -158,30 +158,37 @@ you need it.
 
 ## Upgrading
 
-Close the apps connected to Sill and stop any
+Close the apps connected to Sill. This release changes the memory server.
+Each app keeps running the old server until you restart it. Stop any
 [scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start)
-you set up. Leave Sill's Docker containers running. In your existing
-checkout, run `git pull` on `main`. If you installed from a tag, see the
-[upgrade guide](docs/UPGRADING.md).
+you set up. Leave Sill's Docker containers running.
+
+In your existing checkout, run `git pull` on `main`. If you're on the
+v0.3.0 or v0.3.1 tag, run `git fetch --tags` and then `git checkout v0.3.2`.
 
 Use your original `--client` and `--hooks-for` options on both commands.
 This example connects both CLIs and checks one project's hooks. Keep
-only the options you used and substitute your project directory. Read
-the dry run before running the second command.
+only the options you used and substitute your project directory.
 
 ```bash
 ./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
+```
+
+The dry run leaves your installation alone. From v0.3.0 or v0.3.1,
+expect `0 pending migrations.` There is no database change. If the dry
+run fails or the count is missing or different,
+[stop and check why](docs/UPGRADING.md#if-it-stops). Otherwise, review
+the proposed [hook changes](#hooks-for-claude-code-and-codex) and run
+the same command without `--dry-run`.
+
+```bash
 ./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
 ```
 
-The dry run leaves your installation alone. From v0.3.0 to v0.3.1,
-expect `0 pending migrations.` Your database stays as it is. Before it
-changes anything, the upgrade still saves a private backup under
-`backups/`. It then reinstalls Sill, replaces the Docker worker that
-maintains your memories and checks the result. Review any
-[hook changes](#hooks-for-claude-code-and-codex), restart your clients
-and any tunnel, then repeat the [memory check](#your-first-memory)
-before resuming scheduled sessions.
+The upgrade saves a private backup under `backups/`. It then reinstalls
+Sill, replaces the Docker worker that maintains your memories and checks
+the result. Restart your clients and any tunnel, then repeat the
+[memory check](#your-first-memory) before resuming scheduled sessions.
 
 If you are coming from v0.1.0, check that Claude Code registers Sill in
 `~/.claude.json`. Claude Code never reads the older `~/.claude/.mcp.json`.
@@ -288,7 +295,7 @@ in every project then pays for a recall, and work in any project can reach
 the one store.
 
 You can use both in the same install. Existing hooks run the scripts in
-your checkout, so they pick up v0.3.1 without a change to their commands.
+your checkout, so they pick up v0.3.2 without a change to their commands.
 `upgrade.sh` leaves home hook files alone. If you installed v0.3.0 with
 `--scope home` and a different `CODEX_HOME`, move the Sill entries from
 `~/.codex/hooks.json` into `$CODEX_HOME/hooks.json` by hand. Keep any

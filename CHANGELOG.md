@@ -3,7 +3,55 @@
 All notable changes to Sill are recorded here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## v0.3.2 — 2026-12-30
+
+### Upgrading from v0.3.1
+
+There is no database change. You can also go straight from v0.3.0 to
+v0.3.2 with these steps. The automated upgrade rehearsal runs on Linux.
+It upgrades a v0.3.0 installation in place to the version under test.
+No one has rehearsed this upgrade on a Mac with real Docker.
+
+Close the apps connected to Sill. This release changes the memory server.
+Each app keeps running the old server until you restart it. Stop any
+[scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start)
+you set up. Leave Sill's Docker containers running.
+
+Run `git status` in the Sill checkout you installed from. On `main`, run
+`git pull`. On the v0.3.1 or v0.3.0 tag, run `git fetch --tags` and then
+`git checkout v0.3.2`.
+
+Use your original `--client` and `--hooks-for` options on both runs.
+[Find them in your settings](docs/UPGRADING.md#find-your-clients-and-projects).
+This example uses Claude Code and Codex CLI. Keep only your clients
+and substitute your project path. Omit `--hooks-for` if you have no
+project hooks.
+
+```bash
+./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
+```
+
+If the dry run fails or doesn't say `0 pending migrations.`,
+[stop and check why](docs/UPGRADING.md#if-it-stops).
+Otherwise, review any proposed hook changes and run the upgrade.
+
+```bash
+./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
+```
+
+Sill saves a private backup of your database in `backups/`. It reinstalls
+the package, replaces the Docker worker that maintains your memories,
+updates the selected client entries and checks the result.
+
+Existing hooks run the new scripts in your checkout. `--hooks-for`
+checks one project. [Review the hook settings](docs/UPGRADING.md#hooks)
+for any other projects and for any file marked `Leaving … untouched`.
+
+Restart your clients and any tunnel. In Codex CLI, use `/hooks` to
+review and approve changed commands. Repeat the
+[memory check](README.md#your-first-memory) before resuming scheduled sessions.
+
+### In your terminal and client
 
 On v0.3.1 each session's memory server opened ten connections at
 startup. The pool now starts empty and opens connections as tools
@@ -16,11 +64,13 @@ asks the server to read the store.
 - The server now flags a failed tool call as an error. When the store
   refuses the connection, cannot be reached, does not answer or drops
   the connection, the message says which. Other failures keep the
-  store's own words. If the store accepts a connection but never
-  answers, the call reports this after about a minute.
+  store's own words.
 - A wrong password or a missing database now shows up on the first
   memory tool call instead of at server startup. If a batch stops part
   way through, the error says how many earlier operations completed.
+
+### What your assistant sees
+
 - A lookup that runs out of time before it starts counts as a failed
   query. When every prompt query fails, the assistant gets a
   `[RECALL UNAVAILABLE]` block and you see `[sill] Store recall failed.`
@@ -34,6 +84,9 @@ asks the server to read the store.
   if it can save the pause in the session's state file. It can search
   that path again on a later write. If only the full text could not be
   fetched, it shows previews and keeps searching other paths without a pause.
+
+### Optional hooks and the recall diagnostic
+
 - The optional snapshot hook keeps your existing orientation file
   when a query fails or the store has nothing for it. If the store
   returns no orientation data and the file already exists, the hook
@@ -57,10 +110,15 @@ asks the server to read the store.
   it found the requested `--memory-id`, in which case it exits 0.
   A fully answered search still exits 0, even with no matches.
 
-There is no database change. To upgrade from v0.3.1 once this change
-is available, [update your checkout](README.md#upgrading), run
-`./upgrade.sh --dry-run` with your usual client and project options,
-then repeat without `--dry-run` and restart your clients.
+### Known limits
+
+We don't know how Claude Code, Codex or other clients display a tool
+result flagged as an error or a `connected` mark. The server also says
+`the connection to the memory store was lost` for some failures while
+it is still connecting.
+
+If the store accepts a connection but never answers, the call reports
+this after about a minute. Each retry waits just as long.
 
 ## v0.3.1 — 2026-12-27
 
