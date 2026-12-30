@@ -27,16 +27,19 @@ follow Codex's hook documentation and are not confirmed by a capture in this
 repository. No client is started here: that a client fires the hook and shows
 its text to the model is not tested by this job.
 """
+from contextlib import contextmanager
 from datetime import date
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
+import socket
 import subprocess
 import time
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 HERE = Path(__file__).resolve().parent
 MESSAGES_FILE = HERE / "v03_rehearsal_messages.json"
@@ -49,10 +52,11 @@ LOOKUP_RUNS = {"on-1": {}, "name-only": {"SILL_RECALL_QUOTED_LOOKUPS": "0"}, "of
 HOST_TIMEOUT = 45      # the wiring template's timeout for this hook
 CONTEXT_CAP = 9500     # the hook keeps its context under this (docs/hooks.md, "Output size")
 # What the hook says, in what it prints or in its log, when the store or its own code failed.
-OUTAGE = ("Selected store unavailable", "Store recall failed")
+OUTAGE = ("Selected store unavailable", "Store recall failed", "Store recall incomplete",
+          "[RECALL UNAVAILABLE]", "[RECALL INCOMPLETE]")
 # The hook logs the same notice for a timeout and a failed query. Either
 # should fail the case on the rehearsal's small store, even if recall worked.
-BROKEN = ("Recall store unavailable", "Full content fetch failed", "Name lookups error", "lookup error",
+BROKEN = ("Recall store unavailable", "Recall queries failed", "Full content fetch failed", "Name lookups error", "lookup error",
           "module not loaded", "Passage recall error", "lookup could not complete", "ran out of time")
 MEMORY_LINE = re.compile(r"^  \d+\. \[")
 ORDINARY_HEADING = "[SPONTANEOUS RECALL] Ordinary recall uses this message"
@@ -166,12 +170,13 @@ def memories_in(context):
     return out
 
 
-def read_output(record):
+def read_output(record, *, expected_refusal=None):
     """Fill in what a run printed, and say everything that makes it not a good run.
 
     Good: exit 0 inside the host's timeout, standard output that is one JSON object
-    carrying a [TIME] line as context for UserPromptSubmit, no notice that the store
-    could not answer, every memory line readable, and the transcript left as it was.
+    carrying a [TIME] line as context for UserPromptSubmit, every memory line
+    readable, and the transcript left as it was. Only the deliberate refusal
+    should show a failure, with a pointer to that run's log.
     """
     failures, out = [], record["stdout"]
     context = system = None
@@ -202,9 +207,18 @@ def read_output(record):
                 failures.append("there is no systemMessage")
                 system = None
     shown = "\n".join(part for part in (context, system) if part)
-    failures += [f"says: {notice}" for notice in OUTAGE if notice in shown]
+    broken = BROKEN
+    if expected_refusal:
+        if ("[RECALL UNAVAILABLE]" not in (context or "") or f"Log: {expected_refusal}" not in (context or "")
+                or "[RECALL INCOMPLETE]" in shown or "[SPONTANEOUS RECALL]" in shown):
+            failures.append("the failed search needs an unavailable block pointing to this run's log")
+        if f"[sill] Store recall failed. See {expected_refusal} for details." not in (system or ""):
+            failures.append("missing store failure warning")
+        broken = [text for text in BROKEN if text not in ("Recall store unavailable", "Recall queries failed")]
+    else:
+        failures += [f"says: {notice}" for notice in OUTAGE if notice in shown]
     log_lines = record["log"].splitlines()
-    failures += sorted({f"its log says: {text}" for text in BROKEN for line in log_lines if text in line})
+    failures += sorted({f"its log says: {text}" for text in broken for line in log_lines if text in line})
     if "Traceback" in record["stderr"]:
         failures.append("a traceback on standard error")
     if len((context or "").encode("utf-16-le", "surrogatepass")) // 2 > CONTEXT_CAP:
@@ -221,7 +235,7 @@ def read_output(record):
     return record
 
 
-def run_hook(command, payload, env, project, transcript, log_dir):
+def run_hook(command, payload, env, project, transcript, log_dir, *, refused=False):
     """Start the installed command as a harness does and keep everything it printed."""
     require(on_a_hosted_runner(), "the installed hook is run only on a disposable GitHub-hosted runner")
     log_dir.mkdir(parents=True)
@@ -242,7 +256,8 @@ def run_hook(command, payload, env, project, transcript, log_dir):
         "command": command, "payload": payload, "seconds": round(time.monotonic() - started, 2),
         "exit_code": child.returncode, "timed_out": timed_out, "stdout": out, "stderr": err,
         "log": log.read_text(encoding="utf-8", errors="replace") if log.exists() else "",
-        "transcript_sha256": before, "transcript_sha256_after": sha256_of(transcript)})
+        "transcript_sha256": before, "transcript_sha256_after": sha256_of(transcript)},
+        expected_refusal=log if refused else None)
 
 
 def holds(label, content):
@@ -428,7 +443,10 @@ def judge_single(case, run, content_of):
     if error:
         return "FAIL", error
     lines = run["additional_context"].split("\n")
-    if case["expect"] == "header-only":
+    if case["expect"] == "empty-store":
+        if "Found 0 memories" not in run["log"]:
+            return "FAIL", "no evidence that a search ran and found nothing"
+    if case["expect"] in ("header-only", "empty-store"):
         if len(lines) == 1 and not run["memories"]:
             return "PASS", "the [TIME] line alone"
         return "FAIL", f"{len(run['memories'])} memories and {len(lines)} lines where the [TIME] line alone was promised"
@@ -520,6 +538,37 @@ def table(rows):
     return "\n".join([fmt(head), fmt(tuple("-" * width for width in widths)), *map(fmt, body), note])
 
 
+def refusal_command(command, target, port):
+    # The installed command sets the selector itself, overriding the parent environment.
+    argv = shlex.split(command)
+    require(argv[0] == "env" and argv[1].startswith("SILL_INSTANCE_ENV_FILE="), "missing installed selector")
+    target.write_text(f"POSTGRES_HOST=127.0.0.1\nPOSTGRES_PORT={port}\n")
+    argv[1] = f"SILL_INSTANCE_ENV_FILE={target}"
+    return shlex.join(argv)
+
+
+@contextmanager
+def empty_store(psql, fixture_ids):
+    # Hybrid recall returns nearest neighbours even for an unrelated question.
+    # Hide only the live fixtures in this disposable install for the control.
+    require(on_a_hosted_runner(), "the empty control requires a disposable GitHub-hosted runner")
+    ids = ",".join(f"'{UUID(mid)}'" for mid in fixture_ids)
+    require(ids, "missing rehearsal fixture ids")
+    hidden = psql(f"""WITH held AS (
+        UPDATE public.memories SET archived_at = now()
+        WHERE archived_at IS NULL AND status = 'active' AND id IN ({ids}) RETURNING id
+    ) SELECT COALESCE(json_agg(id), '[]'::json) FROM held""")
+    require(hidden, "no live rehearsal memories to set aside")
+    try:
+        yield
+    finally:
+        ids = ",".join(f"'{UUID(mid)}'" for mid in hidden)
+        count = psql(f"""WITH restored AS (
+            UPDATE public.memories SET archived_at = NULL WHERE id IN ({ids}) RETURNING id
+        ) SELECT count(*) FROM restored""")
+        require(count == len(hidden), "could not restore every rehearsal memory")
+
+
 class Hooks:
     """Runs of the installed prompt hook for one state of the install ("v0.3.0", "upgraded")."""
 
@@ -535,7 +584,14 @@ class Hooks:
         payload = payload_for(shape, self.session, transcript, self.project, message)
         log_dir = self.evidence / "logs" / name
         env = environment_for(shape, self.base_env, self.session, self.project, log_dir, settings)
-        record = run_hook(command, payload, env, self.project, transcript, log_dir)
+        if case == "store-refused":
+            require(on_a_hosted_runner(), "the refusal requires a disposable GitHub-hosted runner")
+            with socket.socket() as reserved:
+                reserved.bind(("127.0.0.1", 0))
+                command = refusal_command(command, self.evidence / f"{name}.env", reserved.getsockname()[1])
+                record = run_hook(command, payload, env, self.project, transcript, log_dir, refused=True)
+        else:
+            record = run_hook(command, payload, env, self.project, transcript, log_dir)
         record.update(state=self.state, case=case, shape=shape, run=run, settings=settings, name=name)
         (self.evidence / "runs").mkdir(exist_ok=True)
         (self.evidence / "runs" / f"{name}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n",
@@ -564,7 +620,7 @@ def before_picture(hooks, messages):
     return hooks.rows
 
 
-def use(hooks, messages, content_of):
+def use(hooks, messages, content_of, *, psql=None, fixture_ids=()):
     """Every case under both payloads. Returns (may pass, the lines that say why, the report)."""
     twins, singles, controls = [], [], {}
     for shape in SHAPES:
@@ -579,6 +635,17 @@ def use(hooks, messages, content_of):
             run = hooks.run(case["case"], shape, "once", case["message"], {})
             result, why = judge_single(case, run, content_of)
             singles.append((case["case"], shape, result, why))
+    if psql is not None:
+        question = "Which pigment did the painters choose for the eastern arch?"
+        for shape in SHAPES:
+            run = hooks.run("store-refused", shape, "once", question, {})
+            result, why = ("PASS", "recall unavailable and log named") if run["ok"] else ("FAIL", "; ".join(run["failures"]))
+            singles.append(("store-refused", shape, result, why))
+        with empty_store(psql, fixture_ids):
+            for shape in SHAPES:
+                run = hooks.run("empty-store", shape, "once", question, {})
+                result, why = judge_single({"expect": "empty-store"}, run, content_of)
+                singles.append(("empty-store", shape, result, why))
     ok, lines = verdict(twins, singles)
     seconds = sorted(row["seconds"] for row in hooks.rows)
     report = dict(passed=ok, runs=len(hooks.rows), slowest_seconds=seconds[-1], median_seconds=seconds[len(seconds) // 2],

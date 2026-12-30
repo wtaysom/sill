@@ -12,6 +12,7 @@ from uuid import UUID
 import pytest
 from scripts import recall_core as core
 
+REAL_FUSION = core.fused_recall
 HOOKS = Path(__file__).resolve().parents[2] / 'plugin/hooks'
 TEXT = 'Cedar meadow survey records describe flowering trees and seasonal water retention. ' * 30
 ROWS = [dict(id=str(UUID(int=i)), type='semantic', content=f'Synthetic cedar finding {i}', score=.0164,
@@ -97,6 +98,8 @@ def test_write_recall_does_not_consume_session_path_on_outage(callback, monkeypa
     assert 'unavailable' in out['hookSpecificOutput']['additionalContext'].lower()
     assert not exposed
     monkeypatch.setattr(core, 'fused_recall', fetch)
+    later = time.time() + 121
+    monkeypatch.setattr(time, "time", lambda: later)
     assert run(event()) and len(calls) == 1
 
 
@@ -288,3 +291,128 @@ def test_outage_remains_visible_when_reservation_cleanup_lock_is_busy(callback,m
     output=run(event())
     assert 'unavailable' in output['hookSpecificOutput']['additionalContext']
     assert not exposed
+
+
+@pytest.mark.parametrize("mode", ["refused", "half", "empty", "timeout", "contents"])
+def test_retries_and_notices_follow_answered_searches(callback, monkeypatch, mode):
+    import subprocess
+
+    run, _, exposed = callback
+    now = [500.]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    calls = []
+    monkeypatch.setattr(core, "fused_recall", REAL_FUSION)
+
+    def transport(sql, **kwargs):
+        calls.append(sql)
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired("request", 15)
+        if mode == "refused" or (mode == "half" and "fast_recall(" in sql):
+            raise core.RecallUnavailable("private reason")
+        return "" if mode == "empty" else json.dumps(ROWS[0])
+
+    def contents(ids, **kwargs):
+        if mode == "contents":
+            raise core.RecallUnavailable("private reason")
+        return {}
+
+    monkeypatch.setattr(core, "_run_sql", transport)
+    monkeypatch.setattr(core, "full_contents", contents)
+    first = run(event())
+    assert calls
+    if mode == "empty":
+        assert first is None
+        now[0] += 180
+        calls.clear()
+        assert run(event()) is None and not calls
+        return
+    text = first["hookSpecificOutput"]["additionalContext"]
+    assert "private reason" not in text
+    if mode == "contents":
+        assert text.splitlines()[0] == "[sill] Full text could not be fetched; previews are shown."
+        assert "paused" not in text and ROWS[0]["content"] in text
+        assert exposed == [ROWS[0]["id"]]
+        calls.clear()
+        assert run(event()) is None and not calls
+        assert run(event(file_path="later.md", content=TEXT)) is None and calls
+        now[0] += 180
+        calls.clear()
+        assert run(event()) is None and not calls
+        return
+    if mode == "half":
+        notice = (f"[sill] Write recall incomplete: {len(calls)//2} of {len(calls)} queries failed. "
+                  "Write recall is paused for two minutes; the path is searched again at a later write.")
+        assert text.splitlines()[0] == notice and ROWS[0]["content"] in text
+        assert exposed == [ROWS[0]["id"]]
+    else:
+        notice = ("[sill] Write recall unavailable: the memory queries for this path failed. "
+                  "Write recall is paused for two minutes; the path is searched at a later write.")
+        assert text == notice and not exposed
+
+    calls.clear()
+    now[0] += 119
+    assert run(event()) is None and not calls
+    assert run(event(file_path="later.md", content=TEXT)) is None and not calls
+    now[0] += 1
+    assert run(event())["hookSpecificOutput"]["additionalContext"] == notice and calls
+    now[0] += 120
+    mode = "empty"
+    calls.clear()
+    assert run(event()) is None and calls
+    calls.clear()
+    assert run(event()) is None and not calls
+    mode = "refused"
+    later = run(event(file_path="later.md", content=TEXT))
+    assert "unavailable" in later["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_cannot_persist_failure_after_reserving(callback, monkeypatch, partial):
+    import _recall_state
+
+    run, _, _ = callback
+
+    def lose_disk(*args, **kwargs):
+        def full(*args):
+            raise OSError("volume full")
+        monkeypatch.setattr(_recall_state, "_atomic", full)
+        if partial:
+            kwargs["tally"].record()
+            kwargs["tally"].record(core.RecallUnavailable("offline"))
+            return [dict(ROWS[0])]
+        raise core.RecallUnavailable("offline")
+
+    monkeypatch.setattr(core, "fused_recall", lose_disk)
+    text = run(event())["hookSpecificOutput"]["additionalContext"]
+    if partial:
+        assert text.splitlines()[0] == ("[sill] Write recall incomplete: 1 of 2 queries failed. "
+                                        "The path is searched again at a later write.")
+        assert ROWS[0]["content"] in text
+    else:
+        assert text == ("[sill] Write recall unavailable: the memory queries for this path failed. "
+                        "The path is searched at a later write.")
+
+
+def test_pause_survives_a_later_journal_write_failure(callback, monkeypatch):
+    import _recall_state
+
+    run, _, _ = callback
+    save = _recall_state._atomic
+    searches = []
+
+    def save_state_only(path, text):
+        if path.suffix == ".jsonl":
+            raise OSError("journal is read-only")
+        save(path, text)
+
+    def partial(*args, tally, **kwargs):
+        searches.append(1)
+        tally.record()
+        tally.record(core.RecallUnavailable("offline"))
+        return [dict(ROWS[0])]
+
+    monkeypatch.setattr(_recall_state, "_atomic", save_state_only)
+    monkeypatch.setattr(core, "fused_recall", partial)
+    text = run(event())["hookSpecificOutput"]["additionalContext"]
+    assert "paused for two minutes" in text and ROWS[0]["content"] in text
+    assert run(event(file_path="other.md", content=TEXT)) is None and len(searches) == 1

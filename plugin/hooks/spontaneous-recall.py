@@ -148,6 +148,30 @@ def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
+queries = core.QueryTally()
+
+
+def store_note(found, shown):
+    failed, asked = queries.failed, queries.asked
+    if not failed:
+        return "", ""
+    if failed == asked:
+        subject = ("This message's one memory query" if asked == 1
+                   else f"All {asked} of this message's memory queries")
+        block = (f"[RECALL UNAVAILABLE] {subject} failed, so no stored memory could be looked up. "
+                 "The absence of memories here says nothing about what is stored.")
+        line = "[sill] Store recall failed."
+    else:
+        detail = ("The memories shown are what the other queries found; any that only the failed queries "
+                  "would have found are not here." if shown else
+                  "The other queries found memories that did not fit here; what the failed ones would "
+                  "have found is not known." if found else
+                  "The other queries found nothing; what the failed ones would have found is not known.")
+        block = f"[RECALL INCOMPLETE] {failed} of this message's {asked} memory queries failed. {detail}"
+        line = f"[sill] Store recall incomplete: {failed} of {asked} queries failed."
+    return f"{block}\nLog: {LOG_FILE}", f"{line} See {LOG_FILE} for details."
+
+
 def _passage_rows(prompt, deadline):
     """Memories for a long message, every call bounded by `deadline`.
 
@@ -155,7 +179,7 @@ def _passage_rows(prompt, deadline):
     asked. A store that could not answer raises, as fused_recall() does.
     """
     def fetch(fn, query_text):
-        return core.recall_rows(fn, query_text, core.FUSED_POOL,
+        return queries.query(core.recall_rows, fn, query_text, core.FUSED_POOL,
                                 fast_min_similarity=FAST_MIN_SCORE, deadline=deadline)
     try:
         return recall_passages.passage_recall(typed_body(prompt), fetch=fetch, limit=MAX_MEMORIES, log=log)
@@ -310,12 +334,16 @@ def _lookup(kind, deadline, literal=False):
     """recall_core.word_rows for one name or one quoted phrase, bound to the retrieval
     deadline: it waits NAME_SECONDS at most, less when the window has less left, and is
     not started at all once the window has closed. These lookups are an extra. Whoever
-    calls this catches its failure and shows recall's own rows as they were, so the
-    failure is logged here, by kind, and as something other than a store that could
-    not answer."""
+    calls this catches its failure and keeps the other rows. Count the failure
+    here before the caller handles it."""
     def words(name, context=''):
         try:
-            return core.word_rows(name, context, timeout=core.NAME_SECONDS, deadline=deadline, literal=literal)
+            if deadline <= time.monotonic():
+                error = core.RecallUnavailable("Recall deadline exceeded")
+                queries.record(error)
+                raise error
+            return queries.query(core.word_rows, name, context, timeout=core.NAME_SECONDS,
+                                 deadline=deadline, literal=literal)
         except core.RecallUnavailable:
             log(f'{kind} lookup could not complete')
             raise
@@ -330,7 +358,7 @@ def _with_quoted_phrases(rows, prompt, deadline, labels, neighbours):
 
     Only for a prompt a person typed, and only inside the retrieval window. Whatever
     goes wrong here, a store that could not answer the lookup included, the rows come
-    back as they were: recall did answer, and that is not to be reported as a failure.
+    back as they were. A failed lookup still counts toward the incomplete notice.
 
     A phrase module that would not import is said in the log, by the kind of its fault,
     the first time the lookup is wanted. Without that line the lookup is off for good
@@ -343,8 +371,6 @@ def _with_quoted_phrases(rows, prompt, deadline, labels, neighbours):
         if _phrases_fault:
             log(f'Quoted-phrase module not loaded: {_phrases_fault}')
             _phrases_fault = None
-        return rows
-    if deadline - time.monotonic() <= 0:
         return rows
     try:
         body = typed_text(own_words(prompt))
@@ -387,8 +413,12 @@ def query_memories_vector(prompt, keywords=None):
         if len(prompt) > LONG_MESSAGE_CHARS and recall_passages is not None:
             rows = _passage_rows(prompt, deadline)
             if not rows and deadline - time.monotonic() < 1:
-                # Nothing came back because the calls ran out of time, not because
-                # nothing matched. Asking again would wait as long again.
+                # The passages may all have answered. Count the opening's
+                # unstarted lanes just as fused_recall does at its deadline.
+                previous = core.previous_turn(input_data.get('transcript_path', ''))
+                for _ in core.fused_subqueries(prompt, previous, keywords):
+                    for _ in ('fast', 'hybrid'):
+                        queries.record(core.RecallUnavailable("Recall deadline exceeded"))
                 log('Passage recall ran out of time; the message is not asked a second time')
                 return []
             if not rows:
@@ -404,7 +434,7 @@ def query_memories_vector(prompt, keywords=None):
                 keywords=keywords, limit=MAX_MEMORIES, fast_min_similarity=FAST_MIN_SCORE,
                 deadline=deadline, words=_lookup('Name', deadline) if NAME_LOOKUPS else None,
                 name_lookups=NAME_LOOKUPS, common_names=COMMON_NAMES, log=log,
-                ordinary_rows=ordinary_rows)[:MAX_MEMORIES]
+                ordinary_rows=ordinary_rows, tally=queries)[:MAX_MEMORIES]
         # quoted_rows also puts its first phrase in 'name'. Remember which
         # rows really had a name before the phrase lookup added any.
         named = {row['id']: row['name'] for row in rows if row.get('name')}
@@ -412,8 +442,10 @@ def query_memories_vector(prompt, keywords=None):
             log(f"Names matched: {len(set(named.values()))}")
         phrase_labels, neighbours = {}, {}
         rows = _with_quoted_phrases(rows, prompt, deadline, phrase_labels, neighbours)
-    except core.RecallUnavailable:
-        log('Recall store unavailable')
+    except core.RecallUnavailable as exc:
+        if not queries.failed:
+            queries.record(exc)
+        log('Recall queries failed')
         return None
     try:
         contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
@@ -629,8 +661,7 @@ def fit_to_cap(memories: list[dict], conversations: list[dict], overhead: int = 
                cap: int | None = None) -> tuple[list[dict], list[dict]]:
     """The leading memories (then conversations) whose printed form fits under the cap.
 
-    `overhead` is what else goes into the same context: the time header and a
-    pattern check. Memories go from the end first: they are in rank order.
+    `overhead` includes the time header, pattern check and recall warning. Memories go from the end first: they are in rank order.
     """
     cap = CONTEXT_CAP if cap is None else cap
     memories, conversations = list(memories), list(conversations)
@@ -1022,7 +1053,8 @@ log(f"Query for: {prompt[:100]}...")
 # 1. sill vector search (Lever 2: keywords steer the embedding)
 store_memories = query_memories_vector(prompt, keywords=keywords)
 memories = store_memories or []
-log(f"Found {len(memories)} memories")
+if not queries.failed:
+    log(f"Found {len(memories)} memories")
 
 # 2. episodic-memory semantic search (optional). Its query goes on a command line, so a
 #    long message is asked with the opening of what was typed: 2,000 characters, the
@@ -1032,21 +1064,20 @@ conversations = search_episodic_memory(
 log(f"Found {len(conversations)} conversations")
 
 # Keep what is printed under the harness's cap before anything is counted as shown.
+note, alert = store_note(bool(memories), bool(memories))
 memories, conversations = fit_to_cap(
     memories, conversations,
-    overhead=sum(_units(part) + 2 for part in (_pattern_flag, time_header) if part))
+    overhead=sum(_units(part) + 2 for part in (_pattern_flag, time_header, note) if part))
+if note:
+    if store_memories and not memories:
+        note, alert = store_note(True, False)
+    log(" ".join(note.splitlines()) + " First error: " + " ".join(queries.first.split()))
 
-# Output if anything found (or we at least have a time header to inject)
-if memories or conversations or time_header:
-    context = format_results(memories, conversations)
-    # Prepend the temporal header so it frames the recalled memories.
-    if time_header:
-        context = f"{time_header}\n\n{context}" if context else time_header
+if memories or conversations or time_header or note:
+    context = "\n\n".join(part for part in (time_header, note, format_results(memories, conversations)) if part)
 
-    # Build detailed summary for TUI
-    tui_lines = [tui_time] if tui_time else []
-    if store_memories is None:
-        tui_lines.append(f"[sill] Store recall failed. See {LOG_FILE} for details.")
+    # Both harnesses receive systemMessage, even when result summaries are quiet.
+    tui_lines = [part for part in (tui_time, alert) if part]
     if (memories or conversations) and not QUIET_TUI:
         tui_lines.append("[sill] Recalled:")
 

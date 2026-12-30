@@ -1,6 +1,9 @@
 """Installed-hook entry point to the shared transport and instance selector."""
+import csv
+import io
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,24 +33,39 @@ def execute(sql, *, timeout=5, deadline=None):
     return core._run_sql(sql, timeout=timeout, deadline=deadline)
 
 
-def selected_legacy_rows(sql, *, unavailable_message, timeout=5):
-    """Adapt selected SQL to the optional hooks' positional, empty-null rows.
-
-    Column names need not be unique. Keep every position through the existing
-    selected row-array transport instead of decoding object keys first.
-    """
+def checkpoint_rows(sql, *, columns=None, timeout=5):
+    """Read positional fields on either transport or raise RecallUnavailable."""
     try:
-        if sql.lstrip().upper().startswith('UPDATE '):
-            execute(sql, timeout=timeout)
-            return []
-        output = core._run_sql(sql, timeout=timeout, row_arrays=True)
-        rows = [json.loads(line) for line in output.splitlines() if line.strip()]
-        if any(not isinstance(row, list) for row in rows):
-            raise ValueError('invalid positional row shape')
-        return [['' if value is None else str(value) for value in row] for row in rows]
-    except Exception:
-        print(unavailable_message, file=sys.stderr)
-        return []
+        if "SILL_INSTANCE_ENV_FILE" in os.environ:
+            output = core._run_sql(sql, timeout=timeout, row_arrays=True)
+            rows = [json.loads(line) for line in output.split("\n") if line.strip()]
+            if any(not isinstance(row, list) for row in rows):
+                raise ValueError("invalid positional row shape")
+        else:
+            cmd = ["docker", "exec", os.environ.get("SILL_DB_CONTAINER", "sill_db"),
+                   "psql", "-Xqt", "--csv", "-U", os.environ.get("SILL_DB_USER", "sill"),
+                   "-d", os.environ.get("SILL_DB_NAME", "sill"), "-c", sql]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            if result.returncode:
+                reason = result.stderr.strip().splitlines()
+                raise core.RecallUnavailable("Checkpoint query failed",
+                                             diagnostic=reason[0] if reason else f"exit {result.returncode}")
+            # A single memory can exceed csv's default field limit. The whole
+            # answer is already in memory and bounds the size of any field.
+            limit = csv.field_size_limit()
+            try:
+                csv.field_size_limit(max(limit, len(result.stdout) + 1))
+                # psql emits a blank CSV record for a single SQL NULL.
+                rows = [row or [""] for row in csv.reader(io.StringIO(result.stdout), strict=True)]
+            finally:
+                csv.field_size_limit(limit)
+        if columns is not None and any(len(row) != columns for row in rows):
+            raise core.RecallUnavailable("Unexpected number of columns in checkpoint answer")
+        return [["" if value is None else str(value) for value in row] for row in rows]
+    except core.RecallUnavailable:
+        raise
+    except Exception as exc:
+        raise core.RecallUnavailable("Checkpoint query failed", diagnostic=type(exc).__name__) from None
 
 
 def selected_connection(connect):

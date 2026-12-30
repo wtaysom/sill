@@ -35,6 +35,39 @@ _deadlines = threading.local()
 class RecallUnavailable(RuntimeError):
     """The requested store could not complete a recall (distinct from no matches)."""
 
+    def __init__(self, message, *, diagnostic=""):
+        super().__init__(message)
+        self.diagnostic = diagnostic  # Private log only. Never include child stderr in str(exc).
+
+
+class QueryTally:
+    """One hook invocation. Workers finish before the caller reads these totals."""
+
+    def __init__(self):
+        self.asked = self.failed = 0
+        self.first = ""
+        self.lock = threading.Lock()
+
+    def record(self, error=None):
+        with self.lock:
+            self.asked += 1
+            if error is not None:
+                self.failed += 1
+                if not self.first:
+                    self.first = getattr(error, "diagnostic", "") or str(error).strip() or type(error).__name__
+
+    def query(self, fetch, *args, **kwargs):
+        try:
+            rows = fetch(*args, **kwargs)
+            if not isinstance(rows, list) or any(not isinstance(r, dict) or not r.get("id") for r in rows):
+                raise RecallUnavailable("Invalid recall lane")
+        except Exception as exc:
+            self.record(exc)
+            raise
+        self.record()
+        return rows
+
+
 OPERATIONAL_TERMS = {
     "cli",
     "codex",
@@ -265,6 +298,8 @@ def focus_windows(flat: str, terms: list[str], head: int = 120, window: int = 14
 
 
 def _literal(value: str) -> str:
+    # Neither process arguments nor PostgreSQL text can carry a NUL or lone surrogate.
+    value = value.replace("\x00", " ").encode("utf-8", "replace").decode("utf-8")
     # Standard strings are explicitly enabled for both transports.
     return "'" + value.replace("'", "''") + "'"
 
@@ -302,7 +337,12 @@ async def _selected_query(payload: dict) -> str:
 def _selected_main() -> None:
     try:
         print(asyncio.run(_selected_query(json.load(sys.stdin))))
-    except Exception:
+    except Exception as exc:
+        # The parent captures stderr for its private log. Never echo connection
+        # parameters or a traceback from parsing the instance file.
+        import asyncpg
+        reason = str(exc).strip() if isinstance(exc, (OSError, asyncpg.PostgresError)) else ""
+        print(reason or type(exc).__name__, file=sys.stderr)
         raise SystemExit(1) from None
 
 
@@ -340,12 +380,19 @@ def _run_sql(sql: str, *, timeout: float = QUERY_TIMEOUT, deadline: float | None
                 '-U',os.environ.get('SILL_DB_USER','sill'),'-d',os.environ.get('SILL_DB_NAME','sill'),
                 '-c',query],capture_output=True,text=True,timeout=timeout)
         if result.returncode:
-            raise RecallUnavailable('Recall store request failed')
+            # psql may quote the query (including prompt text) after the diagnostic.
+            reason = re.split(r"(?m)^[ \t]*LINE \d+:", result.stderr or "", maxsplit=1)[0]
+            detail = " ".join(reason.split()) or f"exit {result.returncode}"
+            raise RecallUnavailable('Recall store request failed', diagnostic=detail)
         return result.stdout
     except InstanceConfigError:
         raise RecallUnavailable('Selected recall instance configuration is unavailable') from None
-    except (OSError, subprocess.SubprocessError):
-        raise RecallUnavailable('Recall store request could not complete') from None
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        # TimeoutExpired includes the entire command in its string representation.
+        detail = ("timed out" if isinstance(exc, subprocess.TimeoutExpired)
+                  else str(exc) if isinstance(exc, OSError) else type(exc).__name__)
+        raise RecallUnavailable('Recall store request could not complete',
+                                diagnostic=detail or type(exc).__name__) from None
 
 
 def _json_rows(output: str) -> list[dict]:
@@ -681,7 +728,7 @@ def counted_rows(found) -> list[dict]:
     return out
 
 
-def _named_rows(text: str, words, lookups: int, common, deadline: float | None):
+def _named_rows(text: str, words, lookups: int, common, deadline: float | None, tally):
     """[(search term, whether few memories hold it, its rows over the floor)] for a message.
 
     Each name is looked up alone with `words(name, context=...)`, MAX_WORKERS at a
@@ -691,7 +738,11 @@ def _named_rows(text: str, words, lookups: int, common, deadline: float | None):
     """
     looks = extract_rare_names(text, lookups, common)
     context = text[:500].strip()
-    if not looks or not context or (deadline is not None and deadline <= time.monotonic()):
+    if not looks or not context:
+        return []
+    if deadline is not None and deadline <= time.monotonic():
+        for _ in looks:
+            tally.record(RecallUnavailable("Recall deadline exceeded"))
         return []
 
     def look(job):
@@ -724,7 +775,8 @@ def fused_recall(text: str, previous: str = '', fetch=recall_rows,
                  keywords: list[str] | None = None, limit: int = 5,
                  fast_min_similarity: float = .25, *, deadline: float | None = None,
                  words=None, name_lookups: int = SHORT_NAME_CALLS, common_names=(),
-                 log=None, ordinary_rows: list[dict] | None = None) -> list[dict]:
+                 log=None, ordinary_rows: list[dict] | None = None,
+                 tally: QueryTally | None = None) -> list[dict]:
     """Fuse distinct lanes with RRF k=60, retaining the selected row's score.
 
     Production uses at most four bounded child transports and one overall
@@ -750,10 +802,13 @@ def fused_recall(text: str, previous: str = '', fetch=recall_rows,
     """
     if not text.strip() or limit <= 0:
         return []
-    if deadline is not None and deadline <= time.monotonic():
-        raise RecallUnavailable('Recall deadline exceeded')
+    tally = tally or QueryTally()
     jobs = [(fn,q) for q in fused_subqueries(text,previous,keywords)
             for fn in ('fast','hybrid')]
+    if deadline is not None and deadline <= time.monotonic():
+        for _ in jobs:
+            tally.record(RecallUnavailable("Recall deadline exceeded"))
+        raise RecallUnavailable("Recall deadline exceeded")
     options = {'limit': FUSED_POOL, 'fast_min_similarity': fast_min_similarity}
     if fetch is not recall_rows:
         try:
@@ -764,10 +819,7 @@ def fused_recall(text: str, previous: str = '', fetch=recall_rows,
             options = {}  # Historical two-positional-argument injection seam.
     def one(job):
         try:
-            rows = fetch(*job, **options)
-            if not isinstance(rows,list) or any(not isinstance(r,dict) or not r.get('id') for r in rows):
-                raise RecallUnavailable('Invalid recall lane')
-            return rows
+            return tally.query(fetch, *job, **options)
         except Exception:
             return None
     if fetch is recall_rows:
@@ -801,7 +853,7 @@ def fused_recall(text: str, previous: str = '', fetch=recall_rows,
     if callable(words) and name_lookups > 0 and (limit > 1 or not ordered):
         try:
             fused_scores, fused_records = dict(scores), dict(records)
-            for name, key, rows in _named_rows(text, words, name_lookups, common_names, deadline):
+            for name, key, rows in _named_rows(text, words, name_lookups, common_names, deadline, tally):
                 for rank, row in enumerate(rows, 1):
                     mid = row['id']
                     # A memory recall found as well is lifted; one only the name found joins the list.

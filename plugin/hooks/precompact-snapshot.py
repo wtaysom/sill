@@ -8,10 +8,10 @@ context compression, so fresh context wakes up with orientation already loaded.
 
 import json
 import os
-import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
-import _store
+from _store import checkpoint_rows as query_postgres, core
 
 PROJECT_DIR = Path(os.environ.get("SILL_PROJECT_ROOT", os.getcwd()))
 RULES_DIR = Path(
@@ -24,45 +24,12 @@ OUTPUT_FILE = Path(
     )
 )
 
-# Database connection (overridable)
-DB_CONTAINER = os.environ.get("SILL_DB_CONTAINER", "sill_db")
-DB_USER = os.environ.get("SILL_DB_USER", "sill")
-DB_NAME = os.environ.get("SILL_DB_NAME", "sill")
-
-
-def query_postgres(sql: str) -> list[list[str]]:
-    """Run a SQL query and return results as list of lists."""
-    if 'SILL_INSTANCE_ENV_FILE' in os.environ:
-        return _store.selected_legacy_rows(sql, unavailable_message=
-            '[sill] Selected store unavailable; checkpoint query unchecked.')
-    cmd = [
-        "docker", "exec", DB_CONTAINER,
-        "psql", "-U", DB_USER, "-d", DB_NAME,
-        "-t", "-A", "-F", "|",
-        "-c", sql
-    ]
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        if result.returncode != 0:
-            return []
-
-        lines = result.stdout.strip().split("\n")
-        if not lines or lines == [""]:
-            return []
-
-        rows = []
-        for line in lines:
-            if line.strip():
-                rows.append(line.split("|"))
-        return rows
-    except Exception:
-        return []
-
 
 def get_current_focus() -> str:
     """Get current focus from drives table."""
-    sql = "SELECT current_focus FROM drives WHERE name = 'curiosity' AND current_focus IS NOT NULL LIMIT 1;"
-    rows = query_postgres(sql)
+    # The stock drives table has no current_focus column.
+    sql = "SELECT to_jsonb(d)->>'current_focus' FROM drives d WHERE name = 'curiosity' LIMIT 1;"
+    rows = query_postgres(sql, columns=1)
     if rows and rows[0]:
         return rows[0][0]
     return ""
@@ -80,7 +47,7 @@ def get_recent_memories(limit: int = 5, mem_type: str | None = None) -> list[dic
     ORDER BY created_at DESC
     LIMIT {limit};
     """
-    rows = query_postgres(sql)
+    rows = query_postgres(sql, columns=4)
     memories = []
     for row in rows:
         if len(row) >= 4:
@@ -102,8 +69,8 @@ def get_active_goals() -> list[str]:
     ORDER BY created_at DESC
     LIMIT 3;
     """
-    rows = query_postgres(sql)
-    return [row[0] for row in rows if row]
+    rows = query_postgres(sql, columns=1)
+    return [row[0] for row in rows if row[0].strip()]
 
 
 def get_strategic_decisions(limit: int = 3) -> list[dict]:
@@ -117,7 +84,7 @@ def get_strategic_decisions(limit: int = 3) -> list[dict]:
     ORDER BY created_at DESC
     LIMIT {limit};
     """
-    rows = query_postgres(sql)
+    rows = query_postgres(sql, columns=2)
     decisions = []
     for row in rows:
         if len(row) >= 2:
@@ -127,29 +94,6 @@ def get_strategic_decisions(limit: int = 3) -> list[dict]:
                 "date": row[1]
             })
     return decisions
-
-
-def get_open_contradictions() -> list[dict]:
-    """Get unresolved contradictions from memory relationships."""
-    sql = """
-    SELECT m1.content, m2.content
-    FROM memory_relationships r
-    JOIN memories m1 ON r.from_memory_id = m1.id
-    JOIN memories m2 ON r.to_memory_id = m2.id
-    WHERE r.relationship_type = 'CONTRADICTS'
-      AND m1.archived_at IS NULL
-      AND m2.archived_at IS NULL
-    LIMIT 3;
-    """
-    rows = query_postgres(sql)
-    contradictions = []
-    for row in rows:
-        if len(row) >= 2:
-            contradictions.append({
-                "a": row[0][:100] + "..." if len(row[0]) > 100 else row[0],
-                "b": row[1][:100] + "..." if len(row[1]) > 100 else row[1]
-            })
-    return contradictions
 
 
 def get_research_progress() -> dict:
@@ -165,9 +109,12 @@ def get_research_progress() -> dict:
         with open(manifest_path) as f:
             manifest = json_mod.load(f)
         stats = manifest.get("stats", {})
+        completed, total = stats.get("completed", 0), stats.get("total_sources", 0)
+        if not all(isinstance(n, (int, float)) for n in (completed, total)):
+            return {}
         return {
-            "completed": stats.get("completed", 0),
-            "total": stats.get("total_sources", 0),
+            "completed": completed,
+            "total": total,
             "memories": stats.get("total_memories_stored", 0)
         }
     except Exception:
@@ -179,7 +126,6 @@ def write_orientation_file(
     memories: list[dict],
     goals: list[str],
     decisions: list[dict],
-    contradictions: list[dict],
     research: dict
 ):
     """Write the orientation markdown file."""
@@ -219,14 +165,6 @@ def write_orientation_file(
             lines.append(f"- [{d['date']}] {d['content']}")
         lines.append("")
 
-    # Open contradictions
-    if contradictions:
-        lines.extend(["## Open Tensions", ""])
-        for c in contradictions:
-            lines.append(f"- **A**: {c['a']}")
-            lines.append(f"  **B**: {c['b']}")
-        lines.append("")
-
     # Research progress
     if research and research.get("total", 0) > 0:
         pct = (research["completed"] / research["total"]) * 100
@@ -242,7 +180,8 @@ def write_orientation_file(
     if memories:
         lines.extend(["## Recent High-Value Memories", ""])
         for mem in memories:
-            lines.append(f"- [{mem['type']}] {mem['content']}")
+            content = " ".join(mem["content"].splitlines())
+            lines.append(f"- [{mem['type']}] {content}")
         lines.append("")
 
     OUTPUT_FILE.write_text("\n".join(lines))
@@ -251,31 +190,43 @@ def write_orientation_file(
 
 def main():
     """Main hook entry point."""
-    focus = get_current_focus()
-    memories = get_recent_memories(limit=5)
-    goals = get_active_goals()
-    decisions = get_strategic_decisions(limit=3)
-    contradictions = get_open_contradictions()
-    research = get_research_progress()
+    def skip(reason, detail=""):
+        outcome = (f"{OUTPUT_FILE.name} left unchanged." if OUTPUT_FILE.exists()
+                   else "No orientation file was written.")
+        print(f"WARNING: {reason}{detail}. {outcome}", file=sys.stderr)
+        print(json.dumps({"status": "skipped", "reason": reason, "path": str(OUTPUT_FILE)}))
 
-    if any([focus, memories, goals, decisions, contradictions, research]):
-        path = write_orientation_file(
-            focus, memories, goals, decisions, contradictions, research
-        )
-        print(json.dumps({
-            "status": "updated",
-            "path": path,
-            "sections": {
-                "focus": bool(focus),
-                "memories": len(memories),
-                "goals": len(goals),
-                "decisions": len(decisions),
-                "contradictions": len(contradictions),
-                "research": bool(research)
-            }
-        }))
-    else:
+    try:
+        focus = get_current_focus()
+        memories = get_recent_memories(limit=5)
+        goals = get_active_goals()
+        decisions = get_strategic_decisions(limit=3)
+    except core.RecallUnavailable as exc:
+        reason = " ".join((exc.diagnostic or str(exc)).split())[:200]
+        skip("Orientation query failed", f" ({reason})")
+        return
+    has_data = any((focus, memories, goals, decisions))
+    if not has_data and OUTPUT_FILE.exists():
+        skip("The store returned no orientation data")
+        return
+
+    research = get_research_progress()
+    if not has_data and research.get("total", 0) <= 0:
         print(json.dumps({"status": "skipped", "reason": "no content"}))
+        return
+
+    path = write_orientation_file(focus, memories, goals, decisions, research)
+    print(json.dumps({
+        "status": "updated",
+        "path": path,
+        "sections": {
+            "focus": bool(focus),
+            "memories": len(memories),
+            "goals": len(goals),
+            "decisions": len(decisions),
+            "research": bool(research)
+        }
+    }))
 
 
 if __name__ == "__main__":

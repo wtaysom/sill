@@ -16,7 +16,8 @@ Environment:
 
 Config files:
   {SILL_PLUGIN_DIR}/config/goodnight-triggers.txt
-    One phrase per line. Substrings; case-insensitive. If missing, uses a builtin default.
+    One phrase per line. Matches are case-insensitive, with word boundaries
+    on both sides. If the file is missing, uses the built-in list.
 
 Daily logs land at:
   {SILL_PROJECT_ROOT}/logs/daily-checkpoints/YYYY-MM-DD.md
@@ -25,15 +26,11 @@ Daily logs land at:
 import json
 import os
 import re
-import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-import _store
+from _store import checkpoint_rows as query_postgres, core
 
-DB_CONTAINER = os.environ.get("SILL_DB_CONTAINER", "sill_db")
-DB_USER = os.environ.get("SILL_DB_USER", "sill")
-DB_NAME = os.environ.get("SILL_DB_NAME", "sill")
 PROJECT_ROOT = Path(os.environ.get("SILL_PROJECT_ROOT", os.getcwd()))
 PLUGIN_DIR = Path(os.environ.get("SILL_PLUGIN_DIR", Path(__file__).parent.parent))
 FOCUS_DRIVE = os.environ.get("SILL_GOODNIGHT_FOCUS_DRIVE", "")
@@ -65,25 +62,6 @@ def is_goodnight_message(message: str, triggers: list[str]) -> bool:
     return any(re.search(rf"\b{re.escape(t)}\b", text) for t in triggers)
 
 
-def query_postgres(sql: str) -> list[list[str]]:
-    if 'SILL_INSTANCE_ENV_FILE' in os.environ:
-        return _store.selected_legacy_rows(sql, unavailable_message=
-            '[sill] Selected store unavailable; checkpoint query unchecked.')
-    cmd = [
-        "docker", "exec", DB_CONTAINER,
-        "psql", "-U", DB_USER, "-d", DB_NAME,
-        "-t", "-A", "-F", "|",
-        "-c", sql,
-    ]
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        if result.returncode != 0:
-            return []
-        return [line.split("|") for line in result.stdout.strip().splitlines() if line.strip()]
-    except Exception:
-        return []
-
-
 def get_todays_memories(limit: int = 10) -> list[dict]:
     sql = f"""
     SELECT content, type, importance
@@ -93,15 +71,15 @@ def get_todays_memories(limit: int = 10) -> list[dict]:
     ORDER BY importance DESC, created_at DESC
     LIMIT {limit};
     """
-    rows = query_postgres(sql)
-    return [{"content": r[0][:150], "type": r[1], "importance": r[2]} for r in rows if len(r) >= 3]
+    rows = query_postgres(sql, columns=3)
+    return [{"content": r[0][:150], "type": r[1], "importance": r[2]} for r in rows]
 
 
 def get_todays_memory_counts() -> dict[str, int]:
     rows = query_postgres(
-        "SELECT type, COUNT(*) FROM memories WHERE created_at::date = CURRENT_DATE GROUP BY type;"
+        "SELECT type, COUNT(*) FROM memories WHERE created_at::date = CURRENT_DATE GROUP BY type;", columns=2
     )
-    return {r[0]: int(r[1]) for r in rows if len(r) >= 2}
+    return {r[0]: int(r[1]) for r in rows}
 
 
 def write_daily_log(counts: dict[str, int], memories: list[dict]) -> str:
@@ -120,7 +98,8 @@ def write_daily_log(counts: dict[str, int], memories: list[dict]) -> str:
     if memories:
         lines += ["## Highlights", ""]
         for m in memories:
-            lines.append(f"- [{m['type']}, importance {m['importance']}] {m['content']}...")
+            content = " ".join(m["content"].splitlines())
+            lines.append(f"- [{m['type']}, importance {m['importance']}] {content}...")
         lines.append("")
 
     if not counts and not memories:
@@ -130,15 +109,27 @@ def write_daily_log(counts: dict[str, int], memories: list[dict]) -> str:
     return str(log_file)
 
 
-def update_focus(focus_text: str) -> None:
-    if not FOCUS_DRIVE:
-        return
-    sql = (
-        "UPDATE drives "
-        f"SET current_focus = '{focus_text.replace(chr(39), chr(39) * 2)}', focus_updated_at = NOW() "
-        f"WHERE name = '{FOCUS_DRIVE}';"
-    )
-    query_postgres(sql)
+def update_focus(focus_text: str) -> int | None:
+    # A command tag is not available on both transports. Count returned rows.
+    rows = query_postgres(f"""
+        WITH changed AS (
+            UPDATE drives SET current_focus = {core._literal(focus_text)}, focus_updated_at = NOW()
+            WHERE name = {core._literal(FOCUS_DRIVE)} RETURNING 1
+        ) SELECT count(*) FROM changed
+    """, columns=1)
+    return int(rows[0][0]) if len(rows) == 1 and rows[0][0].isdigit() else None
+
+
+def warn(exc):
+    # Keep the child diagnostic out of both hook messages.
+    detail = getattr(exc, "diagnostic", "") or type(exc).__name__
+    print("WARNING: Checkpoint query failed. " + " ".join(detail.split())[:200], file=sys.stderr)
+
+
+def report(status, detail):
+    message = f"Goodnight checkpoint {status}. {detail}"
+    print(json.dumps({"systemMessage": "[sill] " + message, "hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit", "additionalContext": message}}))
 
 
 def main() -> None:
@@ -157,8 +148,14 @@ def main() -> None:
     if not is_goodnight_message(message, triggers):
         sys.exit(0)
 
-    counts = get_todays_memory_counts()
-    memories = get_todays_memories()
+    try:
+        counts = get_todays_memory_counts()
+        memories = get_todays_memories()
+    except (core.RecallUnavailable, ValueError) as exc:
+        warn(exc)
+        report("not done", "Today's activity could not be read from the memory store. "
+               "No daily log was written. Focus is unchanged.")
+        return
     log_path = write_daily_log(counts, memories)
 
     total = sum(counts.values())
@@ -166,12 +163,18 @@ def main() -> None:
         f"Last checkpoint: {datetime.now().strftime('%Y-%m-%d')}. "
         f"Created {total} memories today."
     )
-    update_focus(summary)
-
-    result = {
-        "systemMessage": f"[sill] Goodnight checkpoint written → {log_path}",
-    }
-    print(json.dumps(result))
+    logged = f"Logged to {log_path}."
+    if FOCUS_DRIVE:
+        try:
+            changed = update_focus(summary)
+        except (core.RecallUnavailable, ValueError) as exc:
+            warn(exc)
+            changed = None
+        if changed != 1:
+            reason = " The update changed no row." if changed == 0 else ""
+            report("incomplete", f"{logged} Could not confirm that tomorrow's focus was saved.{reason}")
+            return
+    report("complete", logged)
 
 
 if __name__ == "__main__":

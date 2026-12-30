@@ -5,7 +5,8 @@
 #
 # Checks:
 #   1. Database, embeddings and RabbitMQ healthy; maintenance worker running.
-#   2. sill-mcp answers a real MCP `initialize` handshake over stdio.
+#   2. sill-mcp reads the store over MCP stdio. With --runtime-only,
+#      check the server version at initialization and skip the read.
 #   3. At least 22 active memories (skip with --no-seed).
 #   4. plugin/hooks/response-patterns.py exits 0 on a canned Stop event.
 #   5. Report the schema checked during readiness.
@@ -61,14 +62,15 @@ say() {
 # that one resolution — `--help` would exit 0 again the next time the SDK
 # moves, and a check that stays green over a dead server is worse than no
 # check. So: start it, send `initialize`, require a well-formed result naming
-# this server, and kill it.
+# this server, then read the store through it. Initialization alone checks
+# the server version but opens no connection with an on-demand pool.
 #
 # SILL_MCP_CMD overrides the command (used by the test suite to point at
 # stubs that fail in specific ways). SILL_VERIFY_MCP_TIMEOUT_S bounds the
-# wait — the server opens a database connection before it will answer, so
-# this is not instant.
+# wait for both replies together.
 mcp_handshake() {
   SILL_MCP_CMD="${SILL_MCP_CMD:-}" \
+  SILL_VERIFY_RUNTIME_ONLY="${RUNTIME_ONLY:-0}" \
   SILL_VERIFY_MCP_TIMEOUT_S="${SILL_VERIFY_MCP_TIMEOUT_S:-20}" \
   python3 - "$@" <<'PY'
 import json
@@ -77,6 +79,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 
 cmd = shlex.split(os.environ["SILL_MCP_CMD"]) if os.environ["SILL_MCP_CMD"] else sys.argv[1:]
 budget = float(os.environ["SILL_VERIFY_MCP_TIMEOUT_S"])
@@ -117,49 +120,47 @@ except OSError as exc:
     print(f"    could not start {cmd[0]!r}: {exc}", file=sys.stderr)
     sys.exit(1)
 
-# One reply, or nothing. A reader thread is the stdlib's only way to put a
-# deadline on a blocking read: a server that accepts the request and then
-# hangs must fail this check, not hang verify.sh.
-reply = []
+deadline = time.monotonic() + budget
 
 
-def read_reply():
-    for line in proc.stdout:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue          # tolerate stray non-protocol output on stdout
-        if isinstance(obj, dict) and obj.get("id") == 1:
-            reply.append(obj)
-            return
+def send(message):
+    try:
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+    except OSError:
+        die("the server closed its input during the handshake", proc)
 
 
-reader = threading.Thread(target=read_reply, daemon=True)
-reader.start()
+def receive(request_id, name):
+    reply = []
 
-try:
-    proc.stdin.write(json.dumps(request) + "\n")
-    proc.stdin.flush()
-except (BrokenPipeError, OSError):
-    die("the server closed its input before the handshake was sent", proc)
+    def read_reply():
+        for line in proc.stdout:
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and obj.get("id") == request_id:
+                reply.append(obj)
+                return
 
-reader.join(budget)
+    reader = threading.Thread(target=read_reply, daemon=True)
+    reader.start()
+    reader.join(max(0, deadline - time.monotonic()))
+    if not reply:
+        if proc.poll() is not None:
+            die(f"the server exited ({proc.returncode}) without answering `{name}`", proc)
+        die(f"no answer to `{name}` within {budget:.0f}s", proc)
+    obj = reply[0]
+    if "error" in obj:
+        die(f"the server refused `{name}`: {obj['error']}", proc)
+    if not isinstance(obj.get("result"), dict):
+        die(f"malformed `{name}` reply", proc)
+    return obj["result"]
 
-if not reply:
-    if proc.poll() is not None:
-        die(f"the server exited ({proc.returncode}) without answering `initialize`", proc)
-    die(f"no answer to `initialize` within {budget:.0f}s", proc)
 
-obj = reply[0]
-if "error" in obj:
-    die(f"the server refused `initialize`: {obj['error']}", proc)
-
-result = obj.get("result")
-if not isinstance(result, dict):
-    die(f"malformed handshake reply: {obj}", proc)
+send(request)
+result = receive(1, "initialize")
 info = result.get("serverInfo") or {}
 if info.get("name") != "sill":
     die(f"handshake answered by {info.get('name')!r}, expected 'sill'", proc)
@@ -169,12 +170,26 @@ if expected and info.get("version") != expected:
 if "protocolVersion" not in result:
     die(f"handshake reply names no protocolVersion: {result}", proc)
 
+# upgrade.sh --no-verify uses --runtime-only to check the version at initialization.
+if os.environ["SILL_VERIFY_RUNTIME_ONLY"] != "1":
+    send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    send({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+          "params": {"name": "get_goals", "arguments": {}}})
+    read = receive(2, "get_goals")
+    content = read.get("content")
+    if (read.get("isError") or not isinstance(content, list) or not content
+            or not isinstance(content[0], dict) or content[0].get("type") != "text"
+            or not isinstance(content[0].get("text"), str) or content[0]["text"].startswith("Error:")):
+        said = content[0].get("text") if isinstance(content, list) and content and isinstance(content[0], dict) else None
+        said = " ".join(said.split())[:300] if isinstance(said, str) else ""
+        die("the get_goals store read failed" + (f": {said}" if said else ""), proc)
+
 print(f"{info.get('name')} {info.get('version', '?')} "
       f"(MCP {result['protocolVersion']})")
 
 try:
     proc.stdin.close()
-    proc.wait(timeout=5)
+    proc.wait(timeout=max(0, min(5, deadline - time.monotonic())))
 except Exception:
     proc.kill()
 PY
@@ -188,15 +203,19 @@ sill_wait_healthy "${SILL_VERIFY_WAIT_HEALTHY_S:-${SILL_INSTALL_WAIT_HEALTHY_S:-
 sill_check_running_instance
 
 # --- check 2 -------------------------------------------------------------------
-say "Check 2/6: sill-mcp answers an MCP initialize handshake"
+if (( RUNTIME_ONLY )); then
+  say "Check 2/6: sill-mcp reports its version at initialization"
+else
+  say "Check 2/6: sill-mcp initializes and reads the store"
+fi
 if [[ -n "${SILL_MCP_CMD:-}" ]]; then
   if ! handshake="$(mcp_handshake)"; then
-    fail "MCP test command did not answer the initialize handshake (see above)."
+    fail "MCP test command failed the handshake or store read (see above)."
   fi
 else
   mcp="$(sill_bin sill-mcp)" || exit 1
   if ! handshake="$(mcp_handshake "$mcp" --env-file "$SILL_RUNTIME_ENV_FILE")"; then
-    fail "sill-mcp did not answer the initialize handshake. Check the selected instance and re-run ./install.sh if needed."
+    fail "sill-mcp failed the handshake or store read. See the message above. Check that the selected store is running and not full before you re-run ./install.sh."
   fi
 fi
 pass "MCP handshake answered by $handshake"

@@ -55,32 +55,61 @@ def main():
             return
         if not owner:
             continue
+        queries = core.QueryTally()
+        notice = ""
+        lines = []
         try:
             query = text.strip()[:1500]
             terms = core.extract_keywords(query)
-            rows = core.fused_recall(query, keywords=terms, limit=10,
-                                     fast_min_similarity=recall_min_similarity(),
-                                     deadline=min(deadline-5, time.monotonic()+17))
-            contents = core.full_contents([r['id'] for r in rows], deadline=deadline-2)
+            try:
+                rows = core.fused_recall(query, keywords=terms, limit=10, tally=queries,
+                                         fast_min_similarity=recall_min_similarity(),
+                                         deadline=min(deadline-5, time.monotonic()+17))
+            except core.RecallUnavailable:
+                rows = []
+                notice = '[sill] Write recall unavailable: the memory queries for this path failed.'
+                retry = 'the path is searched at a later write.'
+            else:
+                if queries.failed:
+                    notice = f'[sill] Write recall incomplete: {queries.failed} of {queries.asked} queries failed.'
+                    retry = 'the path is searched again at a later write.'
+            contents = {}
+            previews = False
+            if rows:
+                try:
+                    contents = core.full_contents([r['id'] for r in rows], deadline=deadline-2)
+                except core.RecallUnavailable:
+                    previews = True
             rows = [dict(r, content=core.focus_snippet(contents.get(r['id'],r['content']), terms)) for r in rows]
+
             def emit(fresh):
                 if fresh:
-                    lines = [f'[WRITE RECALL] Context for {path}:']
+                    if previews:
+                        lines.append('[sill] Full text could not be fetched; previews are shown.')
+                    lines.append(f'[WRITE RECALL] Context for {path}:')
                     for row in fresh:
                         metadata = ', '.join(f'{k}={row[k]}' for k in ('ref','source_store','speaker','production','force') if row.get(k))
                         lines.append(f"[{row['type']}, id={row['id']}" + (', '+metadata if metadata else '') + '] '+row['content'])
+                # On a partial search keep the matches with the notice until
+                # we know whether the session's pause was saved.
+                if lines and not notice:
                     output('\n'.join(lines))
-            fresh = finish_path(sid, str(path), owner, rows, emit)
+
+            def report_pause():
+                nonlocal notice
+                output('\n'.join([f'{notice} Write recall is paused for two minutes; {retry}', *lines]))
+                notice = ""
+
+            fresh = finish_path(sid, str(path), owner, rows, emit, failed=bool(notice), on_pause=report_pause)
             if fresh:
                 try:
                     core.record_exposure([r['id'] for r in fresh], deadline=deadline)
                 except core.RecallUnavailable:
                     pass  # Context already delivered; never emit a second JSON object.
-        except core.RecallUnavailable:
-            release_path(sid, str(path), owner)
-            output('[sill] Write recall unavailable; this path can be retried.')
         except (OSError, ValueError, TimeoutError):
             release_path(sid, str(path), owner)
+        if notice:
+            output('\n'.join([f'{notice} {retry.capitalize()}', *lines]))
         return
 
 

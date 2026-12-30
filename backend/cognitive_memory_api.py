@@ -221,11 +221,13 @@ class CognitiveMemory:
     ) -> AsyncIterator["CognitiveMemory"]:
         """
         Async context manager that owns the underlying pool.
+        By default the client first tests connectivity when you use it.
 
         Usage:
             async with CognitiveMemory.connect(dsn) as mem:
                 ctx = await mem.hydrate("...")
         """
+        pool_kwargs.setdefault("min_size", 0)
         pool = await asyncpg.create_pool(dsn, init=_init_connection, **pool_kwargs)
         client = cls(pool)
         try:
@@ -235,7 +237,12 @@ class CognitiveMemory:
 
     @classmethod
     async def create(cls, dsn: str, **pool_kwargs: Any) -> "CognitiveMemory":
-        """Create a pool and return a client; call `close()` when done."""
+        """Create a client. Call `close()` when done.
+
+        Connections open on demand by default. Creating the client does
+        not establish whether the store is reachable.
+        """
+        pool_kwargs.setdefault("min_size", 0)
         pool = await asyncpg.create_pool(dsn, init=_init_connection, **pool_kwargs)
         return cls(pool)
 

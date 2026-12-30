@@ -290,8 +290,10 @@ async def mcp_calls(registry, calls, seconds):
                 results = []
                 for call in calls:
                     result = await session.call_tool(call["tool"], call["args"])
-                    require(not result.isError and len(result.content) == 1 and result.content[0].type == "text",
-                            f"MCP {call['tool']} did not return a successful text result")
+                    require(result.isError == call.get("expect_error", False),
+                            f"MCP {call['tool']} returned unexpected isError={result.isError}")
+                    require(len(result.content) == 1 and result.content[0].type == "text",
+                            f"MCP {call['tool']} did not return one text result")
                     require(call.get("expect_error") or not result.content[0].text.startswith("Error:"),
                             f"MCP {call['tool']}: {result.content[0].text}")
                     results.append(result.content[0].text)
@@ -589,7 +591,9 @@ def rehearse(source, temporary, evidence, report):
         new_shown = hooks("upgraded")
         try:
             contents = {prefix: row["content"] for prefix, row in by_prefix.items()}
-            ok, lines, outcome = hook_use.use(new_shown, messages, contents.get)
+            ok, lines, outcome = hook_use.use(
+                new_shown, messages, contents.get, psql=psql,
+                fixture_ids=[row["id"] for row in by_prefix.values()])
         finally:
             (evidence / "hook/shown.json").write_text(json.dumps(
                 old_shown.shown() + new_shown.shown(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

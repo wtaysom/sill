@@ -2,6 +2,7 @@
 import importlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -97,6 +98,77 @@ def test_legacy_failure_and_typed_opt_in(core, monkeypatch):
     assert recall_lib.query_memories('query') == []
     with pytest.raises(core.RecallUnavailable):
         recall_lib.query_memories('query',raise_on_error=True)
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize("fail", ["all", "fast", "hit", "other", "none"])
+def test_recall_diagnostic_command(core, monkeypatch, capsys, tmp_path, by_id, fail):
+    import runpy
+
+    mid = "e2215358-604f-4774-a2b1-797cf8f5962b"
+    calls = []
+
+    def answer(sql, **kwargs):
+        calls.append(sql)
+        if fail == "all" or fail != "none" and "fast_recall(" in sql:
+            raise core.RecallUnavailable("private failure")
+        if fail in ("hit", "other"):
+            return json.dumps(dict(id=mid if fail == "hit" else "1" + mid[1:], content="Use a brass ring.",
+                                   type="semantic", score=.82, matches=5, importance=.7))
+        return ""
+
+    command = Path(__file__).parents[1] / "scripts/recall_lib.py"
+    args = ["--memory-id", mid] if by_id else []
+    monkeypatch.setattr(sys, "argv", [str(command), *args, "What size was the brass fitting?"])
+    monkeypatch.setenv("SILL_INSTANCE_ENV_FILE", str(tmp_path / "studio.env"))
+    monkeypatch.setattr(core, "_run_sql", answer)
+    success = fail == "none" or (fail == "hit" and by_id)
+    if success:
+        runpy.run_path(str(command), run_name="__main__")
+    else:
+        with pytest.raises(SystemExit) as stop:
+            runpy.run_path(str(command), run_name="__main__")
+        assert stop.value.code == 1
+    output = capsys.readouterr()
+    if fail == "all":
+        assert output.err.strip() == "Memory store search unavailable. Matches could not be confirmed."
+        assert "Top 0" not in output.out and "found: False" not in output.out
+    elif fail == "none":
+        assert not output.err and "Top 0 results" in output.out
+        assert ("found: False" in output.out) == by_id
+    else:
+        assert output.err.strip() == f"Search incomplete: {len(calls)//2} of {len(calls)} queries failed."
+        assert "found: False" not in output.out
+        assert ("Use a brass ring." in output.out) == (fail != "fast")
+        assert ("Top 0 results" in output.out) == (fail == "fast")
+        if by_id and fail == "hit":
+            assert "Memory e2215358 found: True, rank: 1" in output.out
+        elif by_id:
+            assert "was not found by the queries that answered" in output.out
+            assert "absence is not confirmed" in output.out
+
+
+def test_the_diagnostic_counts_the_queries_that_failed_not_the_ones_that_answered(core, monkeypatch, capsys, tmp_path):
+    import runpy
+
+    mid = "e2215358-604f-4774-a2b1-797cf8f5962b"
+    calls = []
+
+    def answer(sql, **kwargs):
+        calls.append(sql)
+        if "fast_recall(" in sql and sum("fast_recall(" in seen for seen in calls) == 1:
+            raise core.RecallUnavailable("private failure")
+        return json.dumps(dict(id=mid, content="Use a brass ring.", type="semantic", score=.82, matches=5, importance=.7))
+
+    command = Path(__file__).parents[1] / "scripts/recall_lib.py"
+    monkeypatch.setattr(sys, "argv", [str(command), "What size was the brass fitting?"])
+    monkeypatch.setenv("SILL_INSTANCE_ENV_FILE", str(tmp_path / "studio.env"))
+    monkeypatch.setattr(core, "_run_sql", answer)
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(str(command), run_name="__main__")
+    output = capsys.readouterr()
+    assert stop.value.code == 1 and len(calls) > 2
+    assert output.err.strip() == f"Search incomplete: 1 of {len(calls)} queries failed."
 
 
 def test_exposure_selected_failure_is_typed(core, monkeypatch):

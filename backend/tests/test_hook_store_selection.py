@@ -28,9 +28,10 @@ def test_optional_db_hooks_never_fall_back_to_ambient_container(name,monkeypatch
     calls=[]
     monkeypatch.setattr(subprocess,'run',lambda *a, **kw:calls.append(a))
     module=load(name)
-    assert module.query_postgres('SELECT 1') == []
+    with pytest.raises(module.core.RecallUnavailable, match="unavailable") as failure:
+        module.query_postgres('SELECT 1')
     assert not calls
-    assert 'unavailable' in capsys.readouterr().err.lower()
+    assert 'secret' not in str(failure.value) + capsys.readouterr().err
 
 
 def test_reuse_selected_dsn_overrides_all_ambient_settings(monkeypatch,tmp_path):
@@ -116,7 +117,7 @@ def test_indirect_hook_mint_invalid_selector_is_redacted_and_never_falls_back(mo
     assert 'unavailable' in err and 'secret' not in err
 
 
-def test_selected_precompact_preserves_both_contradiction_texts(monkeypatch):
+def test_selected_checkpoint_reader_preserves_duplicate_column_names(monkeypatch):
     """Object JSON has duplicate content keys; positional JSON must retain both."""
     import _store
     monkeypatch.setenv('SILL_INSTANCE_ENV_FILE', '/synthetic/selected.env')
@@ -129,8 +130,8 @@ def test_selected_precompact_preserves_both_contradiction_texts(monkeypatch):
         # a Python dict decoder cannot preserve both of these fields.
         return '{"content":' + json.dumps(original[0]) + ',"content":' + json.dumps(original[1]) + '}\n'
     monkeypatch.setattr(_store.core, '_run_sql', wire)
-    assert load('precompact-snapshot').get_open_contradictions() == [
-        {'a': original[0], 'b': original[1]}]
+    assert _store.checkpoint_rows("SELECT m1.content, m2.content FROM fixture m1, fixture m2",
+                                  columns=2) == [original]
 
 
 @pytest.mark.parametrize('name', ['goodnight-checkpoint', 'precompact-snapshot'])
@@ -172,7 +173,7 @@ def test_selected_optional_malformed_rows_are_redacted_and_unchecked(name, respo
     import _store
     monkeypatch.setenv('SILL_INSTANCE_ENV_FILE', '/synthetic/selected.env')
     monkeypatch.setattr(_store.core, '_run_sql', lambda *args, **kwargs: response)
-    assert load(name).query_postgres('SELECT content FROM fixture') == []
+    with pytest.raises(_store.core.RecallUnavailable, match="Checkpoint query failed") as failure:
+        load(name).query_postgres('SELECT content FROM fixture')
     captured = capsys.readouterr()
-    assert captured.err == '[sill] Selected store unavailable; checkpoint query unchecked.\n'
-    assert not captured.out and response not in captured.err
+    assert not captured.out and not captured.err and response not in str(failure.value)

@@ -94,6 +94,14 @@ if os.getenv("TEST_FAILURE") == "mcp":
 r = json.loads(sys.stdin.readline())
 print(json.dumps({{"jsonrpc": "2.0", "id": r["id"], "result": {{"serverInfo":
     {{"name": "sill", "version": "0.2.1"}}, "protocolVersion": "2024-11-05"}}}}), flush=True)
+ready = sys.stdin.readline()
+if not ready:
+    raise SystemExit(0)  # --runtime-only
+assert json.loads(ready)["method"] == "notifications/initialized"
+call = json.loads(sys.stdin.readline())
+assert call["params"]["name"] == "get_goals"
+print(json.dumps({{"jsonrpc": "2.0", "id": call["id"], "result": {{
+    "content": [{{"type": "text", "text": "[]"}}]}}}}), flush=True)
 ''')
     executable(tmp_path / "sill-worker", "#!/bin/sh\nexit 0\n")
     bash_env = tmp_path / "bash-env"
