@@ -934,7 +934,7 @@ def test_a_hung_store_costs_a_long_message_one_wait_and_is_reported(prompt_hook,
     out = prompt_hook.run(hook, payload_for(prompt_hook, LONG_TYPED))
     assert asked and clock[0] == 1015.0
     assert out["systemMessage"].startswith("[TIME]") and "Store recall failed" in out["systemMessage"]
-    assert out["hookSpecificOutput"]["additionalContext"] == TIME_HEADER
+    assert out["hookSpecificOutput"]["additionalContext"].startswith(TIME_HEADER + "\n\n[RECALL UNAVAILABLE]")
 
 
 def test_an_oversized_pattern_check_is_cut_and_the_time_header_kept(prompt_hook):

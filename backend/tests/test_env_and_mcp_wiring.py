@@ -45,6 +45,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -188,7 +189,13 @@ sys.stdout.write(json.dumps({
     },
 }) + "\\n")
 sys.stdout.flush()
-sys.stdin.readline()
+ready = json.loads(sys.stdin.readline())
+assert ready["method"] == "notifications/initialized" and "id" not in ready
+call = json.loads(sys.stdin.readline())
+assert call["method"] == "tools/call" and call["params"]["name"] == "get_goals"
+assert call["id"] != req["id"]
+print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": {
+    "isError": False, "content": [{"type": "text", "text": "[]"}]}}), flush=True)
 """
 
 # The real F4 failure, verbatim: the server starts, accepts stdin, and dies
@@ -237,15 +244,18 @@ def make_stub(tmp_path: Path, name: str, body: str) -> Path:
     return stub
 
 
-def run_handshake(stub: Path, timeout_s: str = "10") -> subprocess.CompletedProcess:
+def run_handshake(stub: Path, timeout_s: str = "10", *, runtime_only=False) -> subprocess.CompletedProcess:
     """Run verify.sh's own mcp_handshake() against one stub server."""
     program = "\n".join([
         "set -uo pipefail",
+        f"RUNTIME_ONLY={int(runtime_only)}",
         extract_function(VERIFY_SH, "mcp_handshake"),
         "mcp_handshake",
     ])
     env = {**os.environ, "SILL_MCP_CMD": str(stub),
            "SILL_VERIFY_MCP_TIMEOUT_S": timeout_s}
+    if runtime_only:
+        env["SILL_EXPECTED_VERSION"] = "0.2.0"
     return subprocess.run(["bash", "-c", program], capture_output=True,
                           text=True, env=env, timeout=90)
 
@@ -255,6 +265,25 @@ def test_handshake_passes_a_server_that_speaks_mcp(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "sill 0.2.0" in result.stdout
     assert "2024-11-05" in result.stdout
+
+
+def test_handshake_checks_tool_error_after_initialize(tmp_path):
+    stub = GOOD_SERVER.replace('"isError": False', '"isError": True')
+    result = run_handshake(make_stub(tmp_path, "refusal", stub))
+    assert result.returncode != 0
+    assert "get_goals" in result.stderr
+    # upgrade.sh --no-verify checks the runtime version only.
+    version = make_stub(tmp_path, "version", GOOD_SERVER.split("ready =")[0])
+    assert run_handshake(version, runtime_only=True).returncode == 0
+
+
+def test_handshake_bounds_the_wait_for_the_store(tmp_path):
+    stub = GOOD_SERVER.split("print(json.dumps")[0] + "import time; time.sleep(300)"
+    started = time.monotonic()
+    result = run_handshake(make_stub(tmp_path, "late", stub), timeout_s="1")
+    assert time.monotonic() - started < 4
+    assert result.returncode != 0
+    assert "no answer to `get_goals`" in result.stderr
 
 
 def test_handshake_fails_the_server_that_used_to_pass_dead(tmp_path):

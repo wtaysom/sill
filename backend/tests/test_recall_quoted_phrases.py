@@ -342,7 +342,7 @@ def test_a_failed_full_content_fetch_keeps_ordinary_previews_only(prompt_hook, m
     assert exposed == [ROW["id"]]
     assert "Store recall failed" not in out["systemMessage"]
     log = (prompt_hook.log_dir / LOG).read_text()
-    assert "Full content fetch failed" in log and "Recall store unavailable" not in log
+    assert "Full content fetch failed" in log and "Recall queries failed" not in log
     assert "Using ordinary recall previews" in log
     assert "private error detail" not in log
 
@@ -730,7 +730,7 @@ def test_a_failing_lookup_leaves_recall_as_it_was_and_is_logged_for_what_it_is(p
     assert [row["id"] for row in rows] == [ROW["id"]]             # answered, not None: the store did answer
     log = (prompt_hook.log_dir / LOG).read_text()
     assert asked and line in log
-    assert "Recall store unavailable" not in log
+    assert "Recall queries failed" not in log
 
 
 def test_a_fault_in_the_phrase_module_itself_is_not_a_store_failure(prompt_hook, monkeypatch):
@@ -745,7 +745,7 @@ def test_a_fault_in_the_phrase_module_itself_is_not_a_store_failure(prompt_hook,
     assert [row["id"] for row in rows] == [ROW["id"]]
     assert "phrases" not in rows[0]
     log = (prompt_hook.log_dir / LOG).read_text()
-    assert "Quoted-phrase lookup error: RecallUnavailable" in log and "Recall store unavailable" not in log
+    assert "Quoted-phrase lookup error: RecallUnavailable" in log and "Recall queries failed" not in log
 
 
 @pytest.mark.parametrize("body, kind", [
@@ -770,7 +770,7 @@ def test_without_the_phrase_module_recall_is_as_it_was_and_the_log_says_why(prom
     log = prompt_hook.log_dir / LOG
     said = lambda: log.read_text().count(f"Quoted-phrase module not loaded: {kind}") if log.exists() else 0
     assert said() == 1                                  # once, however often the lookup is wanted
-    assert "Recall store unavailable" not in log.read_text()
+    assert "Recall queries failed" not in log.read_text()
     # Turned off, the lookup is not wanted, and the module it would have used is not news.
     monkeypatch.setenv("SILL_RECALL_QUOTED_LOOKUPS", "0")
     off, _ = wired(prompt_hook, monkeypatch)
@@ -820,7 +820,7 @@ def test_a_store_that_could_not_answer_still_says_so_and_no_phrase_is_asked(prom
     monkeypatch.setattr(core, "fused_recall", unavailable)
     assert hook.query_memories_vector(MESSAGE) is None
     assert asked == []
-    assert "Recall store unavailable" in (prompt_hook.log_dir / LOG).read_text()
+    assert "Recall queries failed" in (prompt_hook.log_dir / LOG).read_text()
 
 
 @pytest.mark.parametrize("setting", ["SILL_RECALL_MAX_MEMORIES", "SILL_RECALL_QUOTED_LOOKUPS"])

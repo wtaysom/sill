@@ -54,8 +54,10 @@ you can ignore them for normal recall.
 
 - `goals` — work items with `priority` (`active` / `queued`
   / `completed` / `abandoned`), `title`, `description`, timestamps.
-- `drives` — longer-arc orientations with a `current_focus` field.
-  `precompact-snapshot` and `goodnight-checkpoint` read/write this.
+- `drives` — named drives with a current level and a baseline.
+  A stock install has no `current_focus` or `focus_updated_at` column.
+  `precompact-snapshot` can read `current_focus` if present. The optional
+  focus update in `goodnight-checkpoint` requires both columns.
 - `goal_memory_links` — ties memories to the goal they came out of.
 
 ### Maintenance config and state

@@ -122,11 +122,12 @@ def test_slow_lookups_wait_only_what_the_retrieval_window_has_left(recall_hook, 
     assert calls.get("words"), "a lookup was made"
     assert all(wait <= left + 1e-6 for wait in calls["words"])
     assert calls["elapsed"] <= recall_host_timeout() - 5
-    # The store answered; a lookup that ran out of time is not a store failure.
+    # Ordinary queries answered. A late lookup makes recall incomplete.
+    assert "Store recall incomplete" in payload["systemMessage"]
     assert "Store recall failed" not in payload["systemMessage"]
     log = (tmp_path / "spontaneous-recall.log").read_text()
     assert "lookup could not complete" in log
-    assert "Recall store unavailable" not in log
+    assert "Recall queries failed" not in log
 
 
 @pytest.mark.parametrize("response", [

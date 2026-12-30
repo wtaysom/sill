@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import json
 import os
+import socket
 import sys
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import asyncpg
 from dotenv import load_dotenv
 
 from cognitive_memory_api import (
@@ -82,6 +84,34 @@ def _initialization_options(options_cls: Any, **kwargs: Any) -> Any:
     if "instructions" in getattr(options_cls, "model_fields", {}):
         kwargs["instructions"] = SERVER_INSTRUCTIONS
     return options_cls(**kwargs)
+
+
+def _exception_words(exc: Exception) -> str:
+    # asyncpg's formatter reads args[0] even when there is no message.
+    if isinstance(exc, asyncpg.PostgresError) and not exc.args:
+        return type(exc).__name__
+    words = str(exc).strip()
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) and not words:
+        return "TimeoutError (the call waited and got no answer)"
+    return words or type(exc).__name__
+
+
+def _error_words(exc: Exception) -> str:
+    words = _exception_words(exc)
+    if isinstance(exc, (asyncpg.TooManyConnectionsError, asyncpg.CannotConnectNowError,
+                        asyncpg.ConnectionRejectionError, asyncpg.InvalidAuthorizationSpecificationError,
+                        asyncpg.InvalidCatalogNameError)):
+        return "the memory store refused the connection: " + words
+    if isinstance(exc, (asyncpg.ClientCannotConnectError, ConnectionRefusedError, socket.gaierror)) or (
+            isinstance(exc, OSError) and "Connect call failed" in words):
+        return "the memory store could not be reached: " + words
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) and not str(exc).strip():
+        return "the memory store did not answer: " + words
+    if isinstance(exc, (asyncpg.PostgresConnectionError, ConnectionError,
+                        asyncpg.AdminShutdownError, asyncpg.CrashShutdownError)):
+        # The store may already have applied the statement.
+        return "the connection to the memory store was lost: " + words
+    return words
 
 
 def _print_err(msg: str) -> None:
@@ -439,9 +469,15 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
                 r = await _dispatch_tool(client, op_name, op_args or {})
                 results.append({"name": op_name, "result": _jsonable(r)})
             except Exception as exc:
-                results.append({"name": op_name or "<unknown>", "error": str(exc)})
                 if not continue_on_error:
-                    raise
+                    if not results:
+                        raise
+                    done = len(results)
+                    raise RuntimeError(
+                        f"operation {done + 1} of {len(ops)} ({op_name or '<unknown>'}) failed after "
+                        f"{done} earlier operation{'s' if done != 1 else ''} completed: {_error_words(exc)}"
+                    ) from exc
+                results.append({"name": op_name or "<unknown>", "error": _error_words(exc)})
         return results
 
     # =========================================================================
@@ -492,7 +528,11 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         beat = _require(args, "beat", name)
         if not isinstance(beat, dict):
             raise ValueError("beat must be an object with content and cast")
-        return await run_beat(transcript_path, beat)
+        try:
+            return await run_beat(transcript_path, beat)
+        except (OSError, asyncio.TimeoutError, asyncpg.PostgresError) as exc:
+            # Even inside a batch, a provider connection is not a store connection.
+            raise RuntimeError(_exception_words(exc)) from exc
 
     raise ValueError(f"Unknown tool '{name}'")
 
@@ -1109,7 +1149,7 @@ async def _run_server(dsn: str) -> None:
         from mcp.server import Server
         from mcp.server.models import InitializationOptions
         from mcp.server.stdio import stdio_server
-        from mcp.types import ServerCapabilities, TextContent, ToolsCapability
+        from mcp.types import CallToolResult, ServerCapabilities, TextContent, ToolsCapability
     except Exception as e:
         raise RuntimeError(
             "MCP dependencies not installed. Install with: pip install -e ."
@@ -1129,7 +1169,8 @@ async def _run_server(dsn: str) -> None:
             result = await _dispatch_tool(client, name, arguments or {})
             text = json.dumps(_jsonable(result), indent=2, sort_keys=True)
         except Exception as exc:
-            text = f"Error: {exc}"
+            error = TextContent(type="text", text=f"Error: {_error_words(exc)}")
+            return CallToolResult(content=[error], isError=True)
         return [TextContent(type="text", text=text)]
 
     try:

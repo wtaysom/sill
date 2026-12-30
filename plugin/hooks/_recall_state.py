@@ -17,6 +17,7 @@ MAX_PATHS = 4096
 MAX_IDS = 8192
 MAX_ENTRIES = 512
 LEASE_SECONDS = 35
+RETRY_SECONDS = 120
 
 
 def _paths(sid):
@@ -41,7 +42,7 @@ def _atomic(path, text):
 
 
 @contextmanager
-def locked(sid):
+def locked(sid, *, on_saved=None):
     state_path, journal, lock_path = _paths(sid)
     with lock_path.open('a') as lock:
         until = time.monotonic() + .5
@@ -76,6 +77,8 @@ def locked(sid):
                         continue
             yield state, entries
             _atomic(state_path, json.dumps(state))
+            if on_saved:
+                on_saved()  # A later journal error cannot undo the state update.
             if entries:
                 _atomic(journal, ''.join(json.dumps(e)+'\n' for e in entries[-MAX_ENTRIES:]))
         finally:
@@ -85,6 +88,12 @@ def locked(sid):
 def reserve_path(sid, path, *, now=None):
     now = time.time() if now is None else now
     with locked(sid) as (state, _):
+        failed_at = state.get('write_failed_at')
+        if isinstance(failed_at, (float, int)) and 0 <= now - failed_at < RETRY_SECONDS:
+            return None
+        # Only a new reservation can retire a pause. A write already in
+        # flight when another search failed must not end its pause early.
+        state.pop('write_failed_at', None)
         paths = state['paths']
         for key, lease in list(paths.items()):
             if lease.get('owner') and lease['expires'] <= now:
@@ -127,10 +136,18 @@ def record_shown(sid, rows, source, emit=None):
         _append(state, entries, rows, source)
 
 
-def finish_path(sid, path, owner, rows, emit):
-    with locked(sid) as (state, entries):
+def finish_path(sid, path, owner, rows, emit, *, failed, on_pause=None):
+    with locked(sid, on_saved=on_pause if failed else None) as (state, entries):
         lease = state['paths'].get(path, {})
-        if lease.get('owner') != owner or lease['expires'] <= time.time():
+        now = time.time()
+        # The pause belongs to the session even if this lease expired.
+        if failed:
+            state['write_failed_at'] = now
+        if lease.get('owner') != owner:
+            return []
+        if failed:
+            del state['paths'][path]
+        if lease['expires'] <= now:
             return []
         shown = set(state['shown'])
         fresh = []
@@ -142,5 +159,6 @@ def finish_path(sid, path, owner, rows, emit):
                 break
         emit(fresh)
         _append(state, entries, fresh, 'write-recall')
-        state['paths'][path] = {'completed':time.time()}
+        if not failed:
+            state['paths'][path] = {'completed':time.time()}
         return fresh

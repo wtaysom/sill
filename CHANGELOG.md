@@ -3,6 +3,65 @@
 All notable changes to Sill are recorded here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+On v0.3.1 each session's memory server opened ten connections at
+startup. The pool now starts empty and opens connections as tools
+need them. You can start a session while the store is full or offline
+and retry a call in that session when the store recovers.
+A client's `connected` mark means the server started. To check whether
+the store answers, call a memory tool or run `./verify.sh`, which now
+asks the server to read the store.
+
+- The server now flags a failed tool call as an error. When the store
+  refuses the connection, cannot be reached, does not answer or drops
+  the connection, the message says which. Other failures keep the
+  store's own words. If the store accepts a connection but never
+  answers, the call reports this after about a minute.
+- A wrong password or a missing database now shows up on the first
+  memory tool call instead of at server startup. If a batch stops part
+  way through, the error says how many earlier operations completed.
+- A lookup that runs out of time before it starts counts as a failed
+  query. When every prompt query fails, the assistant gets a
+  `[RECALL UNAVAILABLE]` block and you see `[sill] Store recall failed.`
+  If some queries fail, the assistant gets `[RECALL INCOMPLETE]` before
+  any results and you see `[sill] Store recall incomplete` with the
+  counts. Both messages point to the log. The prompt hook also tells
+  you and the assistant when it shows previews because it could not
+  fetch the full text.
+- Write recall tells the assistant about each failed or incomplete
+  search and usually shows any new matches. It pauses for two minutes
+  if it can save the pause in the session's state file. It can search
+  that path again on a later write. If only the full text could not be
+  fetched, it shows previews and keeps searching other paths without a pause.
+- The optional snapshot hook keeps your existing orientation file
+  when a query fails or the store has nothing for it. If the store
+  returns no orientation data and the file already exists, the hook
+  prints a warning on stderr. The Open Tensions section is gone. It
+  never showed anything because its query named a table Sill never
+  created.
+- The optional goodnight hook used to say `written` even after a failed
+  read. It now says `not done` and leaves the daily log alone. It says
+  `incomplete` if it wrote the log but could not confirm a requested
+  focus update, and `complete` otherwise. The hook now gives the
+  assistant the same status it gives you. The stock `drives` table
+  has no focus columns, so leave `SILL_GOODNIGHT_FOCUS_DRIVE` unset
+  to avoid `incomplete` at every farewell.
+- The snapshot now writes each memory, decision or goal on one line
+  in the orientation file, and the goodnight hook does the same for
+  each memory in the daily log. When no instance file is selected,
+  both hooks now read the whole text, including line breaks and `|`
+  characters that cut it short in v0.3.1.
+- The `backend/scripts/recall_lib.py` diagnostic exits 1 if all queries
+  fail. A partial search prints the results it has and exits 1 unless
+  it found the requested `--memory-id`, in which case it exits 0.
+  A fully answered search still exits 0, even with no matches.
+
+There is no database change. To upgrade from v0.3.1 once this change
+is available, [update your checkout](README.md#upgrading), run
+`./upgrade.sh --dry-run` with your usual client and project options,
+then repeat without `--dry-run` and restart your clients.
+
 ## v0.3.1 — 2026-12-27
 
 ### Upgrading from v0.3.0

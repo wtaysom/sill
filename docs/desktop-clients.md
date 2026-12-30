@@ -6,6 +6,9 @@ command from the Sill checkout. It merges the Sill entry with the
 client's existing settings. `--dry-run` previews whether the registration
 can be made. Restart the client and allow the specific Sill calls when asked.
 
+A client's `connected` mark shows that the server started, and a memory
+tool call or `./verify.sh` shows whether the store answers.
+
 Each local registration points to the installed `sill-mcp` executable and
 passes the absolute `backend/.env` path as a separate `--env-file` argument.
 Keep the file private. Set the PostgreSQL coordinates or `SILL_DB_DSN` in
@@ -157,6 +160,9 @@ a private custom MCP plugin.
    ```bash
    curl -fsS http://127.0.0.1:8080/readyz
    ```
+
+   The doctor and readiness checks do not show whether the store
+   answers. A memory tool call or `./verify.sh` does.
 
    Open the local `/ui` on that listener for status and active polling.
    If the port is occupied, choose a free loopback port with

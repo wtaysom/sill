@@ -422,7 +422,46 @@ different scales.
 of lookup share a 15-second retrieval budget. Each additional search
 gets at most four seconds, or whatever time remains if that is shorter.
 If every ordinary search fails, the hook skips the additional searches
-and reports the store failure.
+and reports the failure. Each fast, hybrid, passage, name or phrase
+query counts separately. A query that ran out of time before it
+started counts as failed. An empty answer counts as a success.
+
+After the time header the assistant sees one of these blocks when
+queries fail or the hook shows previews because it could not fetch
+the full text. The counts below are examples.
+
+```text
+[RECALL UNAVAILABLE] All 4 of this message's memory queries failed, so no stored memory could be looked up. The absence of memories here says nothing about what is stored.
+Log: /tmp/spontaneous-recall.log
+```
+
+```text
+[RECALL INCOMPLETE] 2 of this message's 4 memory queries failed. The memories shown are what the other queries found; any that only the failed queries would have found are not here.
+Log: /tmp/spontaneous-recall.log
+```
+
+```text
+[RECALL INCOMPLETE] The full text of these memories could not be fetched, so each is shown as a preview of its opening and may be cut short. A memory that only a name or phrase lookup found may be missing.
+Log: /tmp/spontaneous-recall.log
+```
+
+The block comes before any results and counts toward the output limit.
+If both failures occur, one block gives the query counts first and
+then the preview warning. If no memories fit, the hook omits the
+preview warning. For a partial search with no memories shown, the
+block says whether the other queries found nothing or their results
+didn't fit. If every query answered and nothing matched, no block appears.
+
+You see the corresponding line even in quiet mode.
+
+```text
+[sill] Store recall failed. See /tmp/spontaneous-recall.log for details.
+[sill] Store recall incomplete: 2 of 4 queries failed. See /tmp/spontaneous-recall.log for details.
+[sill] Store recall incomplete: full text could not be fetched; previews are shown. See /tmp/spontaneous-recall.log for details.
+```
+
+The first failure's details go to the log under `SILL_LOG_DIR` (default
+`/tmp`). The assistant gets the log path only.
 
 If an individual lookup times out or the database cannot complete it,
 the hook continues with the other results. It logs `Name lookup could
@@ -566,8 +605,8 @@ One callback recalls for one file: the first path in the tool call that
 has not been recalled for in this session and that had at least 80
 characters added. Recall is asked with the first 1,500 of those
 characters. Only memories not already shown in this session, by this hook
-or by `spontaneous-recall`, are shown. A path is recalled for once in a
-session; if the store could not answer, the path can be tried again.
+or by `spontaneous-recall`, are shown. A path gets one fully answered
+search per session. That includes a search that found nothing.
 
 The hook skips a path with a component named `logs`, `data`, `.git`,
 `node_modules`, `.venv` or `memory-backups`, and a file ending `.log`,
@@ -577,8 +616,26 @@ The context reads `[WRITE RECALL] Context for <path>:` followed by one
 line for each memory with its type, full id and source details.
 The hook combines fast and hybrid results and omits their scores
 because the two searches use different scales.
-When the store cannot answer it reads `[sill] Write recall unavailable;
-this path can be retried.`
+
+Every failed search gives the assistant a notice. If some queries
+answered, new matches usually follow the notice. If the session's
+state file is busy or the search outlived its lease, the notice comes
+alone and a later write can search the path again.
+
+```text
+[sill] Write recall unavailable: the memory queries for this path failed, so what you just wrote was not checked against stored memories. Write recall is paused for two minutes; the path is searched at a later write.
+[sill] Write recall incomplete: 1 of 6 queries failed. Write recall is paused for two minutes; the path is searched again at a later write.
+```
+
+If the hook cannot save the pause in the session's state file, the
+notice ends after the first sentence. A saved pause covers every path
+in this session. After two minutes the next eligible write to the
+path can try again. Another failure restarts the pause if the hook can save it.
+
+If the hook cannot fetch the full text for new matches, it adds
+`[sill] Full text could not be fetched; previews are shown.` above the
+previews. That fetch is separate from the search. If all search queries
+answered, the path is done and other writes can search immediately.
 
 **When it fires:** `PostToolUse` matching
 `Write|Edit|MultiEdit|apply_patch` (`apply_patch` is Codex's write tool;
@@ -1116,13 +1173,26 @@ printf '%s' '{"tool_name": "Write", "tool_input": {"file_path": "journal/r-001.m
 
 ## precompact-snapshot
 
-**What it does:** Before context compaction, queries the db for
-current focus, active goals, recent strategic decisions, open
-contradictions, research progress, and recent high-importance
-memories. Writes them all to
-`<project>/.claude/rules/sill-orientation.generated.md`. The intent
-is that a freshly-compacted context wakes up oriented — the
-orientation file can be `@`-imported from a project `CLAUDE.md`.
+**What it does:** Before context compaction, the hook writes the
+current focus, active goal descriptions, recent strategic decisions
+and recent high-importance memories to
+`<project>/.claude/rules/sill-orientation.generated.md`. It can also
+include progress from a local research manifest. You can `@`-import
+the file from a project `CLAUDE.md`.
+
+Focus comes from the `curiosity` drive on installations with a
+`drives.current_focus` column. Blank goal descriptions are skipped.
+The former Open Tensions section never showed anything because its
+query named a table Sill never created. That section has been removed.
+
+If a query fails, the hook stops at that query and reports `skipped`
+with one warning. It leaves an existing file unchanged and writes no
+first file. If every query answers but the store has nothing for any
+section, the hook also keeps an existing file, even when a research
+manifest is available. On a first run, research progress alone is
+enough to write the file. With nothing to write on a first run, the
+hook reports `skipped` with the reason `no content`. If the file already
+exists, the reason is `The store returned no orientation data`.
 
 **When it fires:** `PreCompact`, if you wire it — **not in the
 default template.**
@@ -1148,7 +1218,7 @@ crash, no partial file):
 
 ```bash
 SILL_DB_CONTAINER=sill_nonexistent python3 plugin/hooks/precompact-snapshot.py
-# -> {"status": "skipped", "reason": "no content"}, exit 0.
+# Expect a warning and a JSON result with "status": "skipped".
 ```
 
 ---
@@ -1160,7 +1230,15 @@ SILL_DB_CONTAINER=sill_nonexistent python3 plugin/hooks/precompact-snapshot.py
 markdown checkpoint at
 `<project>/logs/daily-checkpoints/YYYY-MM-DD.md` summarizing today's
 memory activity. Optionally updates a `drives` row's `current_focus`
-field with a one-line summary.
+field with a one-line summary. Matching is case-insensitive and
+requires word boundaries on both sides of the phrase. A phrase in
+quotes, backticks or a file path can trigger the hook.
+
+If either read fails, the hook reports `not done` and leaves the day's
+log and focus alone. After writing the log, it reports `incomplete`
+if it cannot confirm that a requested focus update changed exactly
+one row. Otherwise it reports `complete`. This hook does not run the
+orientation snapshot.
 
 **When it fires:** `UserPromptSubmit`, if you wire it — **not in the
 default template.**
@@ -1172,7 +1250,8 @@ default template.**
 - `SILL_PROJECT_ROOT` (default `cwd`).
 - `SILL_PLUGIN_DIR` (default `parent of hooks dir`).
 - `SILL_GOODNIGHT_FOCUS_DRIVE` — name of a `drives` row to update.
-  Unset = skip the focus update.
+  Leave this unset on a stock installation. The optional update requires
+  `current_focus` and `focus_updated_at` columns on `drives`.
 
 **Config files:**
 
@@ -1183,14 +1262,13 @@ default template.**
 **How to disable:** don't wire it. If wired, remove the
 `UserPromptSubmit` entry.
 
-**Canned test** (works even with the DB unreachable — the memory
-sections just come back empty):
+**Canned test** (with the database unreachable):
 
 ```bash
 printf '%s' '{"prompt": "Alright, goodnight!"}' \
   | SILL_DB_CONTAINER=sill_nonexistent SILL_PROJECT_ROOT=/tmp/sill-doctest \
     python3 plugin/hooks/goodnight-checkpoint.py
-# -> {"systemMessage": "[sill] Goodnight checkpoint written -> /tmp/sill-doctest/logs/daily-checkpoints/<today>.md"}, exit 0.
+# Expect "Goodnight checkpoint not done" and no new daily log.
 ```
 
 ---

@@ -950,8 +950,19 @@ class Canned(use.Hooks):
         return record
 
 
-def test_every_case_runs_with_both_switches_together_and_separately_under_both_payloads():
+def test_every_case_runs_with_both_switches_together_and_separately_under_both_payloads(monkeypatch):
+    monkeypatch.setattr(use, "on_a_hosted_runner", lambda: True)
+    key = "3d0e10d3-1187-4fbc-822b-615c1583200f"
+
+    def psql(sql):
+        assert key in sql
+        return [key] if "json_agg" in sql else 1
+
     def answers(case, shape, run, settings):
+        if case == "empty-store":
+            return use.read_output(raw(log="Found 0 memories"))
+        if case == "store-refused":
+            return refused_run("none")
         if case in SINGLES:
             if SINGLES[case]["expect"] == "header-only":
                 return use.read_output(raw())
@@ -965,8 +976,8 @@ def test_every_case_runs_with_both_switches_together_and_separately_under_both_p
         return good(*ROTA)
 
     hooks = Canned(answers)
-    ok, lines, report = use.use(hooks, MESSAGES, STORE.get)
-    assert ok and report["passed"] and report["runs"] == len(hooks.calls) == 2 * (8 * 5 + 4)
+    ok, lines, report = use.use(hooks, MESSAGES, STORE.get, psql=psql, fixture_ids=[key])
+    assert ok and report["passed"] and report["runs"] == len(hooks.calls) == 2 * (8 * 5 + 6)
     for shape in use.SHAPES:
         for case in MESSAGES["twins"]:
             runs = [(run, settings) for name, s, run, settings in hooks.calls if (name, s) == (case["case"], shape)]
@@ -983,6 +994,11 @@ def test_every_case_runs_with_both_switches_together_and_separately_under_both_p
     assert all(item["verdict"] == "PASS" for item in report["singles"])
     shown = hooks.shown()
     assert len(shown) == report["runs"] and shown[0]["additional_context"].startswith("[TIME] ")
+    for shape in use.SHAPES:
+        refused, = [row for row in shown if row["case"] == "store-refused" and row["shape"] == shape]
+        empty, = [row for row in shown if row["case"] == "empty-store" and row["shape"] == shape]
+        assert "[RECALL UNAVAILABLE]" in refused["additional_context"]
+        assert empty["additional_context"] == HEADER
     text = use.table(hooks.rows) + use.summary(report["twins"], report["singles"], lines)
     assert "seconds" in text and 'b0000001 "Ignatius Bream"' in text and "INCONCLUSIVE" in text
 
@@ -1083,3 +1099,64 @@ def test_the_workflow_job_says_it_uses_the_install_and_keeps_what_the_hook_print
     assert "hook/shown.json" in job and "if: always()" in job
     rehearsal = (SCRIPTS / "v03_upgrade_rehearsal.py").read_text()
     assert 'sibling("v03_hook_use")' in rehearsal and "hook_use.use(" in rehearsal and "hook/shown.json" in rehearsal
+
+
+@pytest.mark.parametrize("change", ["none", "missing", "no-log", "wrong-log", "wrong-line",
+                                    "incomplete", "crash", "timeout"])
+def test_refusal_needs_a_block_and_both_log_pointers(change):
+    assert refused_run(change)["ok"] == (change == "none")
+
+
+def refused_run(change):
+    path = "/logs/prompt/spontaneous-recall.log"
+    block = "[RECALL UNAVAILABLE] All 4 of this message's memory queries failed."
+    notice = f"[sill] Store recall failed. See {path} for details."
+    if change == "incomplete":
+        block = "[RECALL INCOMPLETE]"
+    text = HEADER if change == "missing" else HEADER + "\n\n" + block
+    if change != "no-log":
+        text += "\nLog: " + ("/elsewhere" if change == "wrong-log" else path)
+    record = raw(text, log=f"Recall store unavailable\n{block} Log: {path} First error: refused")
+    printed = json.loads(record["stdout"])
+    if change != "wrong-line":
+        printed["systemMessage"] += "\n" + notice
+    record.update(stdout=json.dumps(printed), timed_out=change == "timeout", exit_code=int(change == "crash"))
+    assert not use.read_output(record.copy())["ok"]
+    return use.read_output(record, expected_refusal=Path(path))
+
+
+@pytest.mark.parametrize("block,log,passes", [
+    ("", "Found 0 memories", True), ("", "Skipping recall", False),
+    ("[RECALL UNAVAILABLE]", "Found 0 memories", False),
+    ("[RECALL INCOMPLETE]", "Found 0 memories", False),
+])
+def test_no_match_needs_a_search_without_any_failure(block, log, passes):
+    run = use.read_output(raw(HEADER + block, log=log))
+    verdict, _ = use.judge_single({"expect": "empty-store"}, run, STORE.get)
+    assert (verdict == "PASS") == passes
+
+
+def test_refusal_retargets_only_one_installed_command(tmp_path):
+    import shlex
+
+    command = "env SILL_INSTANCE_ENV_FILE=/normal.env /installed/python /hooks/spontaneous-recall.py"
+    changed = use.refusal_command(command, tmp_path / "other instance.env", 6137)
+    assert shlex.split(changed)[2:] == shlex.split(command)[2:]
+    assert shlex.split(changed)[1] == f"SILL_INSTANCE_ENV_FILE={tmp_path / 'other instance.env'}"
+    assert (tmp_path / "other instance.env").read_text() == "POSTGRES_HOST=127.0.0.1\nPOSTGRES_PORT=6137\n"
+
+
+def test_no_match_control_restores_the_fixture_even_on_failure(monkeypatch):
+    monkeypatch.setattr(use, "on_a_hosted_runner", lambda: True)
+    sql = []
+    key = "8d054f4d-2154-4d93-b0c6-4812419c73b2"
+
+    def psql(statement):
+        sql.append(statement)
+        return [key] if len(sql) == 1 else 1
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with use.empty_store(psql, [key]):
+            raise RuntimeError("interrupted")
+    assert len(sql) == 2 and "archived_at IS NULL" in sql[0] and key in sql[0]
+    assert key in sql[1] and "archived_at = NULL" in sql[1]

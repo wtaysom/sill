@@ -378,6 +378,13 @@ into `~/.local/share/sill-venv` with links in `~/.local/bin`:
   full path, together with the settings file of the instance it belongs to.
 - `sill-worker`, which runs inside the worker container.
 
+Each session's `sill-mcp` starts with an empty connection pool. It opens
+its first connection when a tool needs the store. PostgreSQL allows 100
+connections by default. If you see “too many clients”, too many connections
+are open at once. Close unused sessions or wait up to five minutes for
+idle connections to close, then retry the call in the same session.
+`./verify.sh` checks that the server can read the store.
+
 The `plugin/` directory holds 15 hooks, 8 rule files for reply patterns and
 the templates for wiring them. It is linked at
 `~/.claude/plugins/local/sill-plugin`.

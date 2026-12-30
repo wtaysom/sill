@@ -465,7 +465,7 @@ def test_a_name_lookup_that_could_not_answer_is_logged_as_that_and_recall_stands
     assert [row["id"] for row in rows] == [row["id"] for row in MAIN]
     log = (prompt_hook.log_dir / "spontaneous-recall.log").read_text()
     assert "Name lookup could not complete" in log
-    assert "Recall store unavailable" not in log
+    assert "Recall queries failed" not in log
 
 
 def test_a_failed_content_fetch_restores_the_row_a_name_displaced(prompt_hook, monkeypatch):
