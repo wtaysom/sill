@@ -161,8 +161,8 @@ a private custom MCP plugin.
    curl -fsS http://127.0.0.1:8080/readyz
    ```
 
-   The doctor and readiness checks show that the server starts, and a
-   memory tool call or `./verify.sh` shows whether the store answers.
+   The doctor and readiness checks do not show whether the store
+   answers. A memory tool call or `./verify.sh` does.
 
    Open the local `/ui` on that listener for status and active polling.
    If the port is occupied, choose a free loopback port with

@@ -13,11 +13,11 @@ A client's `connected` mark means the server started. To check whether
 the store answers, call a memory tool or run `./verify.sh`, which now
 asks the server to read the store.
 
-- The server now flags a failed tool call as an error. For a connection
-  failure, the message says whether the store refused the connection,
-  could not be reached or did not answer, or whether the connection
-  was lost. If the store accepts a connection but never answers, the
-  call reports this after about a minute.
+- The server now flags a failed tool call as an error. When the store
+  refuses the connection, cannot be reached, does not answer or drops
+  the connection, the message says which. Other failures keep the
+  store's own words. If the store accepts a connection but never
+  answers, the call reports this after about a minute.
 - A wrong password or a missing database now shows up on the first
   memory tool call instead of at server startup. If a batch stops part
   way through, the error says how many earlier operations completed.

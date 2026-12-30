@@ -466,7 +466,9 @@ def query_memories_vector(prompt, keywords=None):
         # Even a decoding error in an extra row must leave ordinary recall intact.
         full_text_error = type(exc).__name__
         source = "ordinary recall" if ordinary_rows else "name and phrase"
-        log(f'Full content fetch failed ({full_text_error}). Using {source} previews.')
+        # The store's own first line, as a failed query's is logged; never the exception's text.
+        detail = " ".join(str(getattr(exc, "diagnostic", "") or "").split())
+        log(f'Full content fetch failed ({full_text_error}{": " + detail if detail else ""}). Using {source} previews.')
         rows, contents = ordinary_rows or rows, {}
     results = []
     for row in rows:
