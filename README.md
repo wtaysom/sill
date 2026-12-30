@@ -161,14 +161,18 @@ you need it.
 Close the apps connected to Sill. This release changes the memory server.
 Each app keeps running the old server until you restart it. Stop any
 [scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start)
-you set up. Leave Sill's Docker containers running.
+you set up. Leave Sill's Docker containers running, including the
+worker that maintains your memories.
 
 In your existing checkout, run `git pull` on `main`. If you're on the
 v0.3.0 or v0.3.1 tag, run `git fetch --tags` and then `git checkout v0.3.2`.
 
 Use your original `--client` and `--hooks-for` options on both commands.
-This example connects both CLIs and checks one project's hooks. Keep
-only the options you used and substitute your project directory.
+This example connects both CLIs. `--hooks-for` takes one project.
+The dry run shows what would change in its Claude Code and Codex hook
+files. The upgrade writes each file marked `DRY: would refresh` and
+skips any marked `Leaving … untouched`. Keep only the options you
+used and substitute your project directory.
 
 ```bash
 ./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
@@ -185,9 +189,10 @@ the same command without `--dry-run`.
 ./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
 ```
 
-The upgrade saves a private backup under `backups/`. It then reinstalls
-Sill, replaces the Docker worker that maintains your memories and checks
-the result. Restart your clients and any tunnel, then repeat the
+Before changing the package, services or data, `upgrade.sh` saves a
+private, compressed SQL copy of your database in `backups/` for data
+recovery. The script then reinstalls Sill, stops and replaces the worker
+and checks the result. Restart your clients and any tunnel, then repeat the
 [memory check](#your-first-memory) before resuming scheduled sessions.
 
 If you are coming from v0.1.0, check that Claude Code registers Sill in
@@ -385,12 +390,12 @@ into `~/.local/share/sill-venv` with links in `~/.local/bin`:
   full path, together with the settings file of the instance it belongs to.
 - `sill-worker`, which runs inside the worker container.
 
-Each session's `sill-mcp` starts with an empty connection pool. It opens
-its first connection when a tool needs the store. PostgreSQL allows 100
-connections by default. If you see “too many clients”, too many connections
-are open at once. Close unused sessions or wait up to five minutes for
-idle connections to close, then retry the call in the same session.
-`./verify.sh` checks that the server can read the store.
+Each session's `sill-mcp` opens connections to the store only when tools
+need them. PostgreSQL allows 100 connections by default. If you see
+“too many clients”, too many connections are open at once. Close unused
+sessions or wait up to five minutes for idle connections to close, then
+retry the call in the same session.
+The second check in `./verify.sh` asks the server to read the store.
 
 The `plugin/` directory holds 15 hooks, 8 rule files for reply patterns and
 the templates for wiring them. It is linked at

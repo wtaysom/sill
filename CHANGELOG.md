@@ -8,14 +8,22 @@ All notable changes to Sill are recorded here. Format loosely follows
 ### Upgrading from v0.3.1
 
 There is no database change. You can also go straight from v0.3.0 to
-v0.3.2 with these steps. The automated upgrade rehearsal runs on Linux.
-It upgrades a v0.3.0 installation in place to the version under test.
+v0.3.2 with these steps. If you do, the
+[v0.3.1 notes below](#v031--2026-12-27) list what else changes.
+
+The automated rehearsal tests that upgrade in place on Linux.
 No one has rehearsed this upgrade on a Mac with real Docker.
+The dry run leaves your installation alone. Before changing the package,
+services or data, `upgrade.sh` saves a private, compressed SQL copy of your
+database in `backups/` for data recovery. See
+[what to do if the upgrade stops](docs/UPGRADING.md#if-it-stops) and
+[how to go back to v0.3.1 or v0.3.0](docs/UPGRADING.md#returning-to-v030-or-v031).
 
 Close the apps connected to Sill. This release changes the memory server.
 Each app keeps running the old server until you restart it. Stop any
 [scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start)
-you set up. Leave Sill's Docker containers running.
+you set up. Leave Sill's Docker containers running, including the
+worker that maintains your memories.
 
 Run `git status` in the Sill checkout you installed from. On `main`, run
 `git pull`. On the v0.3.1 or v0.3.0 tag, run `git fetch --tags` and then
@@ -33,78 +41,89 @@ project hooks.
 
 If the dry run fails or doesn't say `0 pending migrations.`,
 [stop and check why](docs/UPGRADING.md#if-it-stops).
-Otherwise, review any proposed hook changes and run the upgrade.
+
+`--hooks-for` takes one project. The dry run shows what would change
+in its Claude Code and Codex hook files. The upgrade writes each file
+marked `DRY: would refresh` and skips any marked `Leaving … untouched`.
+Review the changes to files it will write, then run the upgrade.
 
 ```bash
 ./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
 ```
 
-Sill saves a private backup of your database in `backups/`. It reinstalls
-the package, replaces the Docker worker that maintains your memories,
+The script reinstalls the package, stops and replaces the worker,
 updates the selected client entries and checks the result.
 
-Existing hooks run the new scripts in your checkout. `--hooks-for`
-checks one project. [Review the hook settings](docs/UPGRADING.md#hooks)
-for any other projects and for any file marked `Leaving … untouched`.
+Existing hooks run the new scripts in your checkout. For skipped files
+and other projects, [check the hook settings](docs/UPGRADING.md#hooks).
 
 Restart your clients and any tunnel. In Codex CLI, use `/hooks` to
-review and approve changed commands. Repeat the
+approve changed commands. Repeat the
 [memory check](README.md#your-first-memory) before resuming scheduled sessions.
 
 ### In your terminal and client
 
 On v0.3.1 each session's memory server opened ten connections at
-startup. The pool now starts empty and opens connections as tools
-need them. You can start a session while the store is full or offline
+startup. It now opens connections only when tools need them.
+You can start a session while the store is full or offline
 and retry a call in that session when the store recovers.
 A client's `connected` mark means the server started. To check whether
-the store answers, call a memory tool or run `./verify.sh`, which now
-asks the server to read the store.
+the store answers, call a memory tool or run `./verify.sh`. Its second
+check now asks the server to read the store.
 
 - The server now flags a failed tool call as an error. When the store
   refuses the connection, cannot be reached, does not answer or drops
-  the connection, the message says which. Other failures keep the
-  store's own words.
+  the connection, the message says which, with one exception below.
+  Other failures keep the store's own words.
 - A wrong password or a missing database now shows up on the first
   memory tool call instead of at server startup. If a batch stops part
   way through, the error says how many earlier operations completed.
 
-### What your assistant sees
+### What you and your assistant see with Sill's hooks
 
-- A lookup that runs out of time before it starts counts as a failed
-  query. When every prompt query fails, the assistant gets a
+- When the store is slow, the prompt hook can run out of time before
+  sending all its queries. It counts those unsent queries as failures.
+  When every query for your message fails, the assistant gets a
   `[RECALL UNAVAILABLE]` block and you see `[sill] Store recall failed.`
   If some queries fail, the assistant gets `[RECALL INCOMPLETE]` before
   any results and you see `[sill] Store recall incomplete` with the
   counts. Both messages point to the log. The prompt hook also tells
   you and the assistant when it shows previews because it could not
   fetch the full text.
-- Write recall tells the assistant about each failed or incomplete
-  search and usually shows any new matches. It pauses for two minutes
-  if it can save the pause in the session's state file. It can search
-  that path again on a later write. If only the full text could not be
-  fetched, it shows previews and keeps searching other paths without a pause.
+- After your assistant writes or edits a file, a hook can search for
+  memories related to the new text. It tells the assistant about each
+  failed or incomplete search and usually shows any new matches. If the
+  notice says `paused`, the hook stops searching for two minutes across
+  all files in that session. It can retry on a later edit to the same
+  file. If only the full text is unavailable, it shows previews and
+  checks other files without pausing.
 
 ### Optional hooks and the recall diagnostic
 
-- The optional snapshot hook keeps your existing orientation file
+Check your hook settings for `precompact-snapshot.py` and
+`goodnight-checkpoint.py`. Neither runs by default.
+
+- The snapshot hook keeps your existing orientation file
   when a query fails or the store has nothing for it. If the store
   returns no orientation data and the file already exists, the hook
   prints a warning on stderr. The Open Tensions section is gone. It
   never showed anything because its query named a table Sill never
   created.
-- The optional goodnight hook used to say `written` even after a failed
+- The goodnight hook used to say `written` even after a failed
   read. It now says `not done` and leaves the daily log alone. It says
   `incomplete` if it wrote the log but could not confirm a requested
   focus update, and `complete` otherwise. The hook now gives the
-  assistant the same status it gives you. The stock `drives` table
-  has no focus columns, so leave `SILL_GOODNIGHT_FOCUS_DRIVE` unset
-  to avoid `incomplete` at every farewell.
-- The snapshot now writes each memory, decision or goal on one line
-  in the orientation file, and the goodnight hook does the same for
-  each memory in the daily log. When no instance file is selected,
-  both hooks now read the whole text, including line breaks and `|`
-  characters that cut it short in v0.3.1.
+  assistant the same status it gives you. On a standard installation
+  the hook can't save tomorrow's focus. If you set
+  `SILL_GOODNIGHT_FOCUS_DRIVE`, unset it to avoid `incomplete` each
+  time the hook writes the log.
+- The installer sets `SILL_INSTANCE_ENV_FILE` in its hook commands.
+  For either hook added by hand, check the command and its environment.
+  If neither sets that variable, the hook now reads the whole text.
+  Line breaks and `|` characters could cut it short in v0.3.1.
+  The snapshot writes one line per memory, decision or goal in the
+  orientation file. The goodnight hook writes one per memory in the daily log.
+  Both hooks now replace line breaks with spaces in these entries.
 - The `backend/scripts/recall_lib.py` diagnostic exits 1 if all queries
   fail. A partial search prints the results it has and exits 1 unless
   it found the requested `--memory-id`, in which case it exits 0.
@@ -112,10 +131,11 @@ asks the server to read the store.
 
 ### Known limits
 
-We don't know how Claude Code, Codex or other clients display a tool
-result flagged as an error or a `connected` mark. The server also says
-`the connection to the memory store was lost` for some failures while
-it is still connecting.
+We haven't checked how Claude Code, Codex or other clients display
+a tool result flagged as an error or a `connected` mark.
+
+The server sometimes says `the connection to the memory store was lost`
+even though it never finished connecting.
 
 If the store accepts a connection but never answers, the call reports
 this after about a minute. Each retry waits just as long.

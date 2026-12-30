@@ -133,8 +133,9 @@ hooks. It prints how many migrations are pending.
    reviewed copies are archived in this step.
 8. Starts the embedding service and RabbitMQ with this version's settings,
    starts a new worker, and waits for each to be healthy.
-9. Checks the running version, updates the selected client entries,
-   checks [hooks](#hooks) if requested and runs `./verify.sh --no-seed`.
+9. Checks the running version and updates the selected client entries.
+   With `--hooks-for`, it writes each [hook file](#hooks) marked
+   `DRY: would refresh`. It then runs `./verify.sh --no-seed`.
 
 The last line names the version, the number of migrations applied and the
 backup file. Restart your clients and any tunnel you closed, repeat the
