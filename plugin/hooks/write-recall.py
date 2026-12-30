@@ -67,7 +67,8 @@ def main():
                                          deadline=min(deadline-5, time.monotonic()+17))
             except core.RecallUnavailable:
                 rows = []
-                notice = '[sill] Write recall unavailable: the memory queries for this path failed.'
+                notice = ('[sill] Write recall unavailable: the memory queries for this path failed, '
+                          'so what you just wrote was not checked against stored memories.')
                 retry = 'the path is searched at a later write.'
             else:
                 if queries.failed:
@@ -109,7 +110,7 @@ def main():
         except (OSError, ValueError, TimeoutError):
             release_path(sid, str(path), owner)
         if notice:
-            output('\n'.join([f'{notice} {retry.capitalize()}', *lines]))
+            output('\n'.join([notice, *lines]))
         return
 
 

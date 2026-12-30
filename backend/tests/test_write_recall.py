@@ -345,7 +345,8 @@ def test_retries_and_notices_follow_answered_searches(callback, monkeypatch, mod
         assert text.splitlines()[0] == notice and ROWS[0]["content"] in text
         assert exposed == [ROWS[0]["id"]]
     else:
-        notice = ("[sill] Write recall unavailable: the memory queries for this path failed. "
+        notice = ("[sill] Write recall unavailable: the memory queries for this path failed, "
+                  "so what you just wrote was not checked against stored memories. "
                   "Write recall is paused for two minutes; the path is searched at a later write.")
         assert text == notice and not exposed
 
@@ -385,12 +386,37 @@ def test_cannot_persist_failure_after_reserving(callback, monkeypatch, partial):
     monkeypatch.setattr(core, "fused_recall", lose_disk)
     text = run(event())["hookSpecificOutput"]["additionalContext"]
     if partial:
-        assert text.splitlines()[0] == ("[sill] Write recall incomplete: 1 of 2 queries failed. "
-                                        "The path is searched again at a later write.")
+        assert text.splitlines()[0] == "[sill] Write recall incomplete: 1 of 2 queries failed."
         assert ROWS[0]["content"] in text
     else:
-        assert text == ("[sill] Write recall unavailable: the memory queries for this path failed. "
-                        "The path is searched at a later write.")
+        assert text == ("[sill] Write recall unavailable: the memory queries for this path failed, "
+                        "so what you just wrote was not checked against stored memories.")
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_unreadable_state_does_not_promise_a_retry(callback, monkeypatch, tmp_path, partial):
+    run, _, exposed = callback
+    searches = []
+
+    def lose_state(*args, tally, **kwargs):
+        searches.append(1)
+        next(tmp_path.glob("recall-state-*.json")).write_text("{")
+        if partial:
+            tally.record()
+            tally.record(core.RecallUnavailable("offline"))
+            return [dict(ROWS[0])]
+        raise core.RecallUnavailable("offline")
+
+    monkeypatch.setattr(core, "fused_recall", lose_state)
+    text = run(event())["hookSpecificOutput"]["additionalContext"]
+    if partial:
+        assert text == "[sill] Write recall incomplete: 1 of 2 queries failed."
+    else:
+        assert text == ("[sill] Write recall unavailable: the memory queries for this path failed, "
+                        "so what you just wrote was not checked against stored memories.")
+    later = time.time() + 180
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert run(event()) is None and len(searches) == 1 and not exposed
 
 
 def test_pause_survives_a_later_journal_write_failure(callback, monkeypatch):

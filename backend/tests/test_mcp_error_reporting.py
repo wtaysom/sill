@@ -19,7 +19,7 @@ import sill_mcp_server as server
     (ConnectionResetError(), "the connection to the memory store was lost: ConnectionResetError"),
     (ConnectionError("   "), "the connection to the memory store was lost: ConnectionError"),
     # Before Python 3.11 this is a class of its own.
-    (asyncio.TimeoutError(), "TimeoutError (the call waited and got no answer)"),
+    (asyncio.TimeoutError(), "the memory store did not answer: TimeoutError (the call waited and got no answer)"),
 ])
 def test_error_words_at_the_edges(error, words):
     assert server._error_words(error) == words

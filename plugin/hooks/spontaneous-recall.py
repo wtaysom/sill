@@ -149,13 +149,18 @@ def _units(text: str) -> int:
 
 
 queries = core.QueryTally()
+full_text_error = ""
 
 
 def store_note(found, shown):
     failed, asked = queries.failed, queries.asked
-    if not failed:
+    previews = shown and full_text_error
+    if not failed and not previews:
         return "", ""
-    if failed == asked:
+    if not failed:
+        block = "[RECALL INCOMPLETE]"
+        line = "[sill] Store recall incomplete:"
+    elif failed == asked:
         subject = ("This message's one memory query" if asked == 1
                    else f"All {asked} of this message's memory queries")
         block = (f"[RECALL UNAVAILABLE] {subject} failed, so no stored memory could be looked up. "
@@ -169,6 +174,12 @@ def store_note(found, shown):
                   "The other queries found nothing; what the failed ones would have found is not known.")
         block = f"[RECALL INCOMPLETE] {failed} of this message's {asked} memory queries failed. {detail}"
         line = f"[sill] Store recall incomplete: {failed} of {asked} queries failed."
+    if previews:
+        block += (" The full text of these memories could not be fetched, so each is shown as a preview "
+                  "of its opening and may be cut short. A memory that only a name or phrase lookup found "
+                  "may be missing.")
+        reason = "full text could not be fetched; previews are shown."
+        line += " " + (reason.capitalize() if failed else reason)
     return f"{block}\nLog: {LOG_FILE}", f"{line} See {LOG_FILE} for details."
 
 
@@ -401,6 +412,8 @@ def query_memories_vector(prompt, keywords=None):
     one alike; every such lookup shares the one retrieval deadline below.
     None means the store could not answer.
     """
+    global full_text_error
+    full_text_error = ""
     if MAX_MEMORIES <= 0:
         return []
     try:
@@ -451,8 +464,9 @@ def query_memories_vector(prompt, keywords=None):
         contents = core.full_contents([r['id'] for r in rows], deadline=_SUBPROCESS_DEADLINE-4)
     except Exception as exc:
         # Even a decoding error in an extra row must leave ordinary recall intact.
+        full_text_error = type(exc).__name__
         source = "ordinary recall" if ordinary_rows else "name and phrase"
-        log(f'Full content fetch failed ({type(exc).__name__}). Using {source} previews.')
+        log(f'Full content fetch failed ({full_text_error}). Using {source} previews.')
         rows, contents = ordinary_rows or rows, {}
     results = []
     for row in rows:
@@ -1068,10 +1082,11 @@ note, alert = store_note(bool(memories), bool(memories))
 memories, conversations = fit_to_cap(
     memories, conversations,
     overhead=sum(_units(part) + 2 for part in (_pattern_flag, time_header, note) if part))
+if note and store_memories and not memories:
+    note, alert = store_note(True, False)
 if note:
-    if store_memories and not memories:
-        note, alert = store_note(True, False)
-    log(" ".join(note.splitlines()) + " First error: " + " ".join(queries.first.split()))
+    first = " First error: " + " ".join(queries.first.split()) if queries.failed else ""
+    log(" ".join(note.splitlines()) + first)
 
 if memories or conversations or time_header or note:
     context = "\n\n".join(part for part in (time_header, note, format_results(memories, conversations)) if part)

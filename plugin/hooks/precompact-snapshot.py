@@ -155,14 +155,15 @@ def write_orientation_file(
     if goals:
         lines.extend(["## Active Goals", ""])
         for goal in goals:
-            lines.append(f"- {goal}")
+            lines.append("- " + " ".join(goal.splitlines()))
         lines.append("")
 
     # Strategic decisions
     if decisions:
         lines.extend(["## Recent Decisions", ""])
         for d in decisions:
-            lines.append(f"- [{d['date']}] {d['content']}")
+            content = " ".join(d["content"].splitlines())
+            lines.append(f"- [{d['date']}] {content}")
         lines.append("")
 
     # Research progress

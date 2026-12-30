@@ -170,7 +170,8 @@ if expected and info.get("version") != expected:
 if "protocolVersion" not in result:
     die(f"handshake reply names no protocolVersion: {result}", proc)
 
-# upgrade.sh --no-verify uses --runtime-only to check the version at initialization.
+# On every runtime upgrade, upgrade.sh runs --runtime-only before registering clients.
+# Check 1 (sill_check_running_instance) has already connected through the instance file.
 if os.environ["SILL_VERIFY_RUNTIME_ONLY"] != "1":
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     send({"jsonrpc": "2.0", "id": 2, "method": "tools/call",

@@ -185,5 +185,5 @@ def test_a_notice_that_says_paused_is_followed_by_a_pause(callback, monkeypatch)
     monkeypatch.setattr(_recall_state, "locked", real_locked)
     callback(event("chapter-two.md"))
     assert len(searches) == 2
-    assert said == ("[sill] Write recall unavailable: the memory queries for this path failed. "
-                    "The path is searched at a later write.")
+    assert said == ("[sill] Write recall unavailable: the memory queries for this path failed, "
+                    "so what you just wrote was not checked against stored memories.")

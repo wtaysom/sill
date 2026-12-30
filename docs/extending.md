@@ -238,8 +238,9 @@ it. The hook re-reads the file every fire, so no restart needed.
 To use a different file, point `SILL_PLUGIN_DIR` at a directory
 that has a `config/goodnight-triggers.txt`.
 
-To suppress the focus-update side effect, leave
-`SILL_GOODNIGHT_FOCUS_DRIVE` unset.
+Leave `SILL_GOODNIGHT_FOCUS_DRIVE` unset on a stock install. The
+`drives` table has no focus columns, so setting it makes every
+farewell report `incomplete`.
 
 ---
 
@@ -383,7 +384,7 @@ order.
 
 | Var                            | Purpose |
 |--------------------------------|---------|
-| `SILL_GOODNIGHT_FOCUS_DRIVE`   | Name of a `drives` row to update with a one-line summary on goodnight. Unset = skip. |
+| `SILL_GOODNIGHT_FOCUS_DRIVE`   | Name of a `drives` row to update with a one-line summary on goodnight. Leave unset on a stock install, where missing focus columns make every requested update report `incomplete`. |
 | `SILL_FAKE_EMBEDDINGS`         | Test-only. `1` / `true` / `yes` makes `sill seed import` use deterministic fake embeddings instead of calling the embeddings service. Useful for CI / fast roundtrip tests. |
 
 ### Container names (Docker Compose overrides)

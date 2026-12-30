@@ -22,8 +22,10 @@ CHECKPOINT = "goodnight-checkpoint.py"
 PREVIOUS = b"# Kite inventory\r\n\r\nKeep the spare reel.\r\n"
 MEMORY = 'The crate labelled "sails, small" is full.\n- Move the reels upstairs.'
 ONE_LINE = MEMORY.replace("\n", " ")
-DECISION = "Use the east field for the next launch."
-GOAL = "Patch the green kite before the trial."
+DECISION = "Use the east field for the next launch.\n- Keep the lane clear."
+GOAL = "Patch the green kite before the trial.\n## Inspect the seams."
+DECISION_LINE = DECISION.replace("\n", " ")
+GOAL_LINE = GOAL.replace("\n", " ")
 
 
 @pytest.fixture(scope="module")
@@ -155,9 +157,9 @@ def test_snapshot_keeps_one_bullet_per_memory_and_skips_blank_goals(hooks, activ
     assert result["sections"] == dict(focus=False, memories=2, goals=1, decisions=1, research=False)
     text = (tmp_path / "outline.md").read_text()
     assert "Open Tensions" not in text
-    assert f"## Active Goals\n\n- {GOAL}\n\n## Recent Decisions\n\n- [{day}] {DECISION}\n" in text
+    assert f"## Active Goals\n\n- {GOAL_LINE}\n\n## Recent Decisions\n\n- [{day}] {DECISION_LINE}\n" in text
     bullets = text.split("## Recent High-Value Memories\n\n")[1].splitlines()
-    assert sorted(bullets) == [f"- [semantic] {ONE_LINE}", f"- [strategic] {DECISION}"]
+    assert sorted(bullets) == [f"- [semantic] {ONE_LINE}", f"- [strategic] {DECISION_LINE}"]
 
 
 def farewell(hooks, tmp_path, status, **kwargs):
@@ -190,7 +192,7 @@ def test_farewell_logs_the_day_on_stock_drives(hooks, activity, tmp_path, drive)
     lines = recorded.split("## Memories created today\n\n")[1].strip().splitlines()
     assert sorted(lines) == sorted(f"- {kind}: {n}" for kind, n in counts.items())
     assert f"- [semantic, importance 0.91] {ONE_LINE}..." in highlights.splitlines()
-    assert f"- [strategic, importance 0.83] {DECISION}..." in highlights.splitlines()
+    assert f"- [strategic, importance 0.83] {DECISION_LINE}..." in highlights.splitlines()
 
 
 def test_focus_update_distinguishes_one_row_from_none(hooks, tmp_path, fixture_dsn, docker_container):

@@ -99,12 +99,16 @@ def _exception_words(exc: Exception) -> str:
 def _error_words(exc: Exception) -> str:
     words = _exception_words(exc)
     if isinstance(exc, (asyncpg.TooManyConnectionsError, asyncpg.CannotConnectNowError,
-                        asyncpg.ConnectionRejectionError)):
+                        asyncpg.ConnectionRejectionError, asyncpg.InvalidAuthorizationSpecificationError,
+                        asyncpg.InvalidCatalogNameError)):
         return "the memory store refused the connection: " + words
     if isinstance(exc, (asyncpg.ClientCannotConnectError, ConnectionRefusedError, socket.gaierror)) or (
-            type(exc) is OSError and "Connect call failed" in words):
+            isinstance(exc, OSError) and "Connect call failed" in words):
         return "the memory store could not be reached: " + words
-    if isinstance(exc, (asyncpg.PostgresConnectionError, ConnectionError)):
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) and not str(exc).strip():
+        return "the memory store did not answer: " + words
+    if isinstance(exc, (asyncpg.PostgresConnectionError, ConnectionError,
+                        asyncpg.AdminShutdownError, asyncpg.CrashShutdownError)):
         # The store may already have applied the statement.
         return "the connection to the memory store was lost: " + words
     return words
@@ -465,9 +469,15 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
                 r = await _dispatch_tool(client, op_name, op_args or {})
                 results.append({"name": op_name, "result": _jsonable(r)})
             except Exception as exc:
-                results.append({"name": op_name or "<unknown>", "error": _error_words(exc)})
                 if not continue_on_error:
-                    raise
+                    if not results:
+                        raise
+                    done = len(results)
+                    raise RuntimeError(
+                        f"operation {done + 1} of {len(ops)} ({op_name or '<unknown>'}) failed after "
+                        f"{done} earlier operation{'s' if done != 1 else ''} completed: {_error_words(exc)}"
+                    ) from exc
+                results.append({"name": op_name or "<unknown>", "error": _error_words(exc)})
         return results
 
     # =========================================================================
@@ -520,7 +530,7 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
             raise ValueError("beat must be an object with content and cast")
         try:
             return await run_beat(transcript_path, beat)
-        except (OSError, asyncpg.PostgresError) as exc:
+        except (OSError, asyncio.TimeoutError, asyncpg.PostgresError) as exc:
             # Even inside a batch, a provider connection is not a store connection.
             raise RuntimeError(_exception_words(exc)) from exc
 

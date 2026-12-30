@@ -1,4 +1,5 @@
 """Check the two checkpoint transports, their queries and the farewell triggers."""
+import csv
 import io
 import json
 import subprocess
@@ -9,6 +10,9 @@ import pytest
 from test_hook_store_selection import load
 
 LONG_MEMORY = "kiln log line. " * 9000  # 135,000 characters, above csv's default limit of 131,072
+MULTILINE = 'Pack the  lenses,\r\nincluding "amber".\n- Check the seals.'
+ONE_BULLET = 'Pack the  lenses, including "amber". - Check the seals.'
+ONE_LINE = "Wrap the\tfilters  in pairs, labels out."
 
 
 class Store:
@@ -32,7 +36,9 @@ class Store:
         if self.selected:
             body = "\n".join(json.dumps(row) for row in rows)
         else:
-            body = "".join(",".join(map(str, row)) + "\n" for row in rows)
+            stream = io.StringIO()
+            csv.writer(stream, lineterminator="\n").writerows(rows)
+            body = stream.getvalue()
         return subprocess.CompletedProcess(argv, 0, body, "")
 
     def sql(self, fragment):
@@ -128,6 +134,26 @@ def test_an_answer_that_is_not_csv_is_a_failed_query(store):
     assert failure.value.diagnostic == "Error"      # csv.Error, by its type name
 
 
+@pytest.mark.parametrize("before", [131_072, 60, 500_000], ids=["default", "lowered", "raised"])
+def test_csv_limit_restored_after_success_and_failure(store, before):
+    if store.selected:
+        pytest.skip("the legacy transport only")
+    import _store
+
+    original = csv.field_size_limit(before)
+    try:
+        note = "Lens check. " * 12_000
+        store.answers["FROM optics"] = [[note, "7"]]
+        assert _store.checkpoint_rows("SELECT note, n FROM optics", columns=2) == [[note, "7"]]
+        assert csv.field_size_limit() == before
+        store.raw["FROM filters"] = '"unfinished ' + note + "\n"
+        with pytest.raises(_store.core.RecallUnavailable, match="Checkpoint query failed"):
+            _store.checkpoint_rows("SELECT note FROM filters")
+        assert csv.field_size_limit() == before
+    finally:
+        csv.field_size_limit(original)
+
+
 def test_an_empty_selector_is_not_a_reason_to_use_the_default_container(monkeypatch, tmp_path):
     import _store
     calls = []
@@ -159,6 +185,37 @@ def test_a_long_memory_among_the_recent_ones_is_an_answer_not_a_failed_query(sto
     path, status, warning = run_snapshot(capsys)
     assert not warning and status["status"] == "updated", (status, warning)
     assert "- [semantic] kiln log line." in path.read_text() and "thicker slip" in path.read_text()
+
+
+def test_snapshot_reads_a_memory_several_times_the_csv_limit(store, capsys):
+    memory = "Filter record. " * 30_000
+    store.answers["importance >= 0.6"] = [[memory, "semantic", 0.9, "2026-12-29"]]
+    path, status, warning = run_snapshot(capsys)
+    assert not warning and status["status"] == "updated"
+    assert "- [semantic] " + memory[:200] + "..." in path.read_text()
+
+
+def test_snapshot_keeps_one_bullet_per_memory(store, capsys):
+    store.answers["importance >= 0.6"] = [[MULTILINE, "semantic", 0.9, "2026-12-29"],
+                                          [ONE_LINE, "procedural", 0.7, "2026-12-28"]]
+    path, status, warning = run_snapshot(capsys)
+    assert status["status"] == "updated" and status["sections"]["memories"] == 2 and not warning
+    bullets = path.read_text().split("## Recent High-Value Memories\n\n")[1].split("\n")
+    assert bullets == [f"- [semantic] {ONE_BULLET}", f"- [procedural] {ONE_LINE}", ""]
+
+
+def test_snapshot_keeps_one_bullet_per_decision_and_goal(store, capsys):
+    store.answers["importance >= 0.7"] = [["Use the  blue case.\r\n- Leave the latch open.", "2026-12-28"],
+                                          [ONE_LINE, "2026-12-27"]]
+    store.answers["FROM goals"] = [["Test the\tlens.\n## Record the aperture."], [ONE_LINE]]
+    path, status, warning = run_snapshot(capsys)
+    assert status["status"] == "updated" and not warning
+    assert path.read_text().split("## Active Goals\n\n")[1] == (
+        "- Test the\tlens. ## Record the aperture.\n"
+        f"- {ONE_LINE}\n\n## Recent Decisions\n\n"
+        "- [2026-12-28] Use the  blue case. - Leave the latch open.\n"
+        f"- [2026-12-27] {ONE_LINE}\n"
+    )
 
 
 def test_focus_is_read_from_the_curiosity_drive_even_when_goodnight_uses_another(store, monkeypatch, capsys):
@@ -258,6 +315,17 @@ def test_a_long_memory_made_today_does_not_stop_the_checkpoint(store, monkeypatc
     assert "checkpoint complete" in message and not warning, (message, warning)
     log, = load("goodnight-checkpoint").LOGS_DIR.glob("*.md")
     assert "- semantic: 1" in log.read_text() and "kiln log line." in log.read_text()
+
+
+def test_daily_log_keeps_one_bullet_per_memory(store, monkeypatch, capsys):
+    store.answers["COUNT(*)"] = [["semantic", 1], ["procedural", 1]]
+    store.answers["SELECT content, type, importance"] = [[MULTILINE, "semantic", 0.9], [ONE_LINE, "procedural", 0.7]]
+    message, _, warning = run_night(monkeypatch, capsys)
+    assert "checkpoint complete" in message and not warning
+    log, = load("goodnight-checkpoint").LOGS_DIR.glob("*.md")
+    highlights = log.read_text().split("## Highlights\n\n")[1].split("\n")
+    assert highlights == [f"- [semantic, importance 0.9] {ONE_BULLET}...",
+                          f"- [procedural, importance 0.7] {ONE_LINE}...", ""]
 
 
 def test_a_count_that_is_not_a_number_is_not_a_day_that_was_read(store, monkeypatch, capsys):

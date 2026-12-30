@@ -143,6 +143,83 @@ def test_trim_with_warning_and_pattern(prompt_hook, monkeypatch, cap):
         assert 0 < context.count("id=") < 5
 
 
+PREVIEW_NOTE = ("The full text of these memories could not be fetched, so each is shown as a preview "
+                "of its opening and may be cut short. A memory that only a name or phrase lookup found "
+                "may be missing.")
+
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("mode", ["rows", "alternate"])
+def test_prompt_reports_previews_with_any_query_failures(prompt_hook, monkeypatch, selected, mode):
+    store = Store(mode, selected)
+
+    def unavailable(ids, **kwargs):
+        raise core.RecallUnavailable("private fetch detail")
+
+    monkeypatch.setattr(core, "full_contents", unavailable)
+    context, person, path = exercise(prompt_hook, monkeypatch, store, "Which seedlings survived the heavy rain?")
+    k, n = store.failed, len(store.queries)
+    assert (0 < k < n) if mode == "alternate" else (k == 0)
+    queries = (f"{k} of this message's {n} memory queries failed. The memories shown are what the other "
+               "queries found; any that only the failed queries would have found are not here. " if k else "")
+    block = f"[RECALL INCOMPLETE] {queries}{PREVIEW_NOTE}\nLog: {path}"
+    assert context.split("\n\n")[1] == block
+    assert context.count("[RECALL INCOMPLETE]") == 1 and context.startswith("[TIME]")
+    assert context.split("\n\n")[2].startswith("[SPONTANEOUS RECALL]") and "planters held basil" in context
+    reason = f"{k} of {n} queries failed. Full" if k else "full"
+    assert person.splitlines()[1:] == [
+        f"[sill] Store recall incomplete: {reason} text could not be fetched; previews are shown. See {path} for details."]
+    log = path.read_text()
+    assert "Full content fetch failed" in log and log.count("[RECALL INCOMPLETE]") == 1
+    assert "private fetch detail" not in context + person + log
+    assert ("First error:" in log) == bool(k)
+
+
+@pytest.mark.parametrize("mode", ["rows", "alternate"])
+def test_preview_notice_counts_toward_cap_but_disappears_with_last_memory(prompt_hook, monkeypatch, mode):
+    def unavailable(ids, **kwargs):
+        raise core.RecallUnavailable("no text")
+
+    monkeypatch.setattr(core, "full_contents", unavailable)
+    exposed = []
+    monkeypatch.setattr(core, "record_exposure", lambda ids, **kw: exposed.extend(ids))
+    context, person, _ = exercise(prompt_hook, monkeypatch, Store(mode), cap=750)
+    assert len(context.encode("utf-16-le")) // 2 <= 750
+    assert "[SPONTANEOUS RECALL]" not in context and not exposed
+    assert "previews are shown" not in person and "full text" not in context + person
+    if mode == "alternate":
+        assert "did not fit here" in context and "queries failed." in person
+    else:
+        assert "[RECALL " not in context and "Store recall" not in person
+
+
+@pytest.mark.parametrize("success", [False, True])
+def test_prompt_reports_when_a_name_only_match_can_be_missing(prompt_hook, monkeypatch, success):
+    named = dict(id=str(UUID(int=8 << 96)), content="The west tray needs shade.",
+                 type="procedural", score=.9, matches=1, importance=.8)
+    fetched, exposed = [], []
+
+    def contents(ids, **kwargs):
+        fetched.extend(ids)
+        if not success:
+            raise core.RecallUnavailable("no text")
+        return {mid: "Move the trays before midday." for mid in ids}
+
+    monkeypatch.setattr(core, "word_rows", lambda *a, **kw: [named])
+    monkeypatch.setattr(core, "full_contents", contents)
+    monkeypatch.setattr(core, "record_exposure", lambda ids, **kw: exposed.extend(ids))
+    context, person, path = exercise(prompt_hook, monkeypatch, Store("rows"),
+                                     "Did Leda Brindle mark the trays for transplanting?")
+    assert named["id"] in fetched
+    if success:
+        assert exposed == fetched and "Move the trays before midday." in context
+        assert "[RECALL " not in context + path.read_text() and "Store recall" not in person
+    else:
+        assert PREVIEW_NOTE in context and "previews are shown" in person
+        assert named["content"] not in context and named["id"] not in exposed
+        assert exposed == [json.loads(row)["id"] for row in ROWS.splitlines()]
+
+
 def test_expired_retrieval_counts_each_lane_but_no_blank_query(monkeypatch):
     tally = core.QueryTally()
     monkeypatch.setattr(core.time, "monotonic", lambda: 0)

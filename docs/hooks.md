@@ -427,7 +427,8 @@ query counts separately. A query that ran out of time before it
 started counts as failed. An empty answer counts as a success.
 
 After the time header the assistant sees one of these blocks when
-queries fail. The counts below are examples.
+queries fail or the hook shows previews because it could not fetch
+the full text. The counts below are examples.
 
 ```text
 [RECALL UNAVAILABLE] All 4 of this message's memory queries failed, so no stored memory could be looked up. The absence of memories here says nothing about what is stored.
@@ -439,16 +440,24 @@ Log: /tmp/spontaneous-recall.log
 Log: /tmp/spontaneous-recall.log
 ```
 
-The second block comes before any results. If no memories follow,
-it says whether the other queries found nothing or their results
-didn't fit. Both blocks count toward the output limit. If every query
-answered and nothing matched, neither block appears.
+```text
+[RECALL INCOMPLETE] The full text of these memories could not be fetched, so each is shown as a preview of its opening and may be cut short. A memory that only a name or phrase lookup found may be missing.
+Log: /tmp/spontaneous-recall.log
+```
+
+The block comes before any results and counts toward the output limit.
+If both failures occur, one block gives the query counts first and
+then the preview warning. If no memories fit, the hook omits the
+preview warning. For a partial search with no memories shown, the
+block says whether the other queries found nothing or their results
+didn't fit. If every query answered and nothing matched, no block appears.
 
 You see the corresponding line even in quiet mode.
 
 ```text
 [sill] Store recall failed. See /tmp/spontaneous-recall.log for details.
 [sill] Store recall incomplete: 2 of 4 queries failed. See /tmp/spontaneous-recall.log for details.
+[sill] Store recall incomplete: full text could not be fetched; previews are shown. See /tmp/spontaneous-recall.log for details.
 ```
 
 The first failure's details go to the log under `SILL_LOG_DIR` (default
@@ -609,17 +618,19 @@ The hook combines fast and hybrid results and omits their scores
 because the two searches use different scales.
 
 Every failed search gives the assistant a notice. If some queries
-answered, any new matches follow the notice.
+answered, new matches usually follow the notice. If the session's
+state file is busy or the search outlived its lease, the notice comes
+alone and a later write can search the path again.
 
 ```text
-[sill] Write recall unavailable: the memory queries for this path failed. Write recall is paused for two minutes; the path is searched at a later write.
+[sill] Write recall unavailable: the memory queries for this path failed, so what you just wrote was not checked against stored memories. Write recall is paused for two minutes; the path is searched at a later write.
 [sill] Write recall incomplete: 1 of 6 queries failed. Write recall is paused for two minutes; the path is searched again at a later write.
 ```
 
-If the hook cannot save the pause in the session's state file, it
-leaves the pause out of the notice. A saved pause covers every path
+If the hook cannot save the pause in the session's state file, the
+notice ends after the first sentence. A saved pause covers every path
 in this session. After two minutes the next eligible write to the
-path can try again. Another failure starts another two-minute pause.
+path can try again. Another failure restarts the pause if the hook can save it.
 
 If the hook cannot fetch the full text for new matches, it adds
 `[sill] Full text could not be fetched; previews are shown.` above the
@@ -1179,8 +1190,9 @@ with one warning. It leaves an existing file unchanged and writes no
 first file. If every query answers but the store has nothing for any
 section, the hook also keeps an existing file, even when a research
 manifest is available. On a first run, research progress alone is
-enough to write the file. With nothing to write, the hook reports
-`skipped` with the reason `no content`.
+enough to write the file. With nothing to write on a first run, the
+hook reports `skipped` with the reason `no content`. If the file already
+exists, the reason is `The store returned no orientation data`.
 
 **When it fires:** `PreCompact`, if you wire it — **not in the
 default template.**
