@@ -11,7 +11,7 @@ There is no database change. You can also go straight from v0.3.0 to
 v0.3.2 with these steps. If you do, the
 [v0.3.1 notes below](#v031--2026-12-27) list what else changes.
 
-The automated rehearsal tests that upgrade in place on Linux.
+The upgrade from v0.3.0 is rehearsed automatically on Linux.
 No one has rehearsed this upgrade on a Mac with real Docker.
 The dry run leaves your installation alone. Before changing the package,
 services or data, `upgrade.sh` saves a private, compressed SQL copy of your
@@ -54,8 +54,10 @@ Review the changes to files it will write, then run the upgrade.
 The script reinstalls the package, stops and replaces the worker,
 updates the selected client entries and checks the result.
 
-Existing hooks run the new scripts in your checkout. For skipped files
-and other projects, [check the hook settings](docs/UPGRADING.md#hooks).
+Existing hooks run the new scripts in your checkout. For each other
+project with hooks, run
+`./upgrade.sh --hooks-only --hooks-for /path/to/that/project` afterwards.
+For skipped files, [check the hook settings](docs/UPGRADING.md#hooks).
 
 Restart your clients and any tunnel. In Codex CLI, use `/hooks` to
 approve changed commands. Repeat the
@@ -73,8 +75,8 @@ check now asks the server to read the store.
 
 - The server now flags a failed tool call as an error. When the store
   refuses the connection, cannot be reached, does not answer or drops
-  the connection, the message says which, with one exception below.
-  Other failures keep the store's own words.
+  the connection, the message says which. Other failures keep the
+  store's own words. One exception is under Known limits below.
 - A wrong password or a missing database now shows up on the first
   memory tool call instead of at server startup. If a batch stops part
   way through, the error says how many earlier operations completed.
@@ -92,11 +94,11 @@ check now asks the server to read the store.
   fetch the full text.
 - After your assistant writes or edits a file, a hook can search for
   memories related to the new text. It tells the assistant about each
-  failed or incomplete search and usually shows any new matches. If the
+  failed or incomplete search and usually shows any new matches. If its
   notice says `paused`, the hook stops searching for two minutes across
-  all files in that session. It can retry on a later edit to the same
-  file. If only the full text is unavailable, it shows previews and
-  checks other files without pausing.
+  all files in that session. After that, a later edit to the same file
+  is searched again. If only the full text is unavailable, it shows
+  previews and checks other files without pausing.
 
 ### Optional hooks and the recall diagnostic
 
@@ -119,8 +121,9 @@ Check your hook settings for `precompact-snapshot.py` and
   time the hook writes the log.
 - The installer sets `SILL_INSTANCE_ENV_FILE` in its hook commands.
   For either hook added by hand, check the command and its environment.
-  If neither sets that variable, the hook now reads the whole text.
-  Line breaks and `|` characters could cut it short in v0.3.1.
+  If neither sets that variable, the hook now reads each memory,
+  decision and goal whole. In v0.3.1 a line break or a `|` in the text
+  cut it short.
   The snapshot writes one line per memory, decision or goal in the
   orientation file. The goodnight hook writes one per memory in the daily log.
   Both hooks now replace line breaks with spaces in these entries.
