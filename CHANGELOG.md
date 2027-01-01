@@ -3,7 +3,7 @@
 All notable changes to Sill are recorded here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/).
 
-## v0.3.2 — 2026-12-30
+## v0.3.2 — 2027-01-01
 
 ### Upgrading from v0.3.1
 
