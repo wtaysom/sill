@@ -100,8 +100,8 @@ date -u +%Y-%m-%dT%H:%M:%SZ >> charter.md
 
 That is the whole capture mechanism. A file with your words in it and the
 moment they were written, in the folder you chose. (If you keep it in the
-Sill checkout after all, add `charter.md` — and `journal/` and `notes/` —
-to `.gitignore` first: nothing in this repository should carry it.) The
+Sill checkout after all, add `charter.md` — and `first-reading.md`,
+`journal/` and `notes/` — to `.gitignore` first: nothing in this repository should carry it.) The
 instance may quote from it, argue with it, or notice it has drifted from
 what actually happens — but it never rewrites it.
 If your intentions change, append a new dated section. The old one stays.
@@ -155,6 +155,18 @@ identity: /path/to/state/identity.json
 — a later rename changes `name` and leaves the origin where it was. The
 instance can read all of this about itself without a database call or a
 person in the loop; see `docs/identity.md`.
+
+Then check that a session is told. In a new session in each client you
+use, ask:
+
+> Who are you, what do you call me, and where is your charter? Use only
+> what came with this message. Do not open a file or call a tool.
+
+The answer comes from a line the prompt hook gives the assistant with every
+prompt, so a right answer shows that the hooks in that client read the card
+you just wrote. If one client does not know,
+[How a session learns who it is](../identity.md#how-a-session-learns-who-it-is)
+says how a hook can come to read a different card.
 
 ## The letter
 

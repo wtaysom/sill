@@ -11,8 +11,8 @@ tools), backing a small set of hooks.
 
 **What happens automatically.** Every prompt triggers a recall hook
 (`spontaneous-recall`) that queries the store for relevant prior memories
-and injects them into context before the model answers. That is one
-database round-trip per prompt, in every project this scope reaches — the
+and injects them into context before the model answers. Each prompt waits
+on the store for that, in every project this scope reaches — the
 cost of home scope over project scope: hooks only in the projects you chose
 (project scope) traded for never having to wire a new project by hand (home
 scope). Either way the memory tools themselves are available in every
@@ -37,8 +37,11 @@ conversation they appear in. `sill conversations check` says whether the
 search works; the Sill checkout's `docs/conversation-search.md` has the rest.
 
 **How to turn it off.**
-- *For this session only:* nothing to do — the injected context is passive
-  background; simply don't rely on it.
+- *For one session:* start the client with `SILL_HEADLESS_TOOL=1` in its
+  environment (`SILL_HEADLESS_TOOL=1 claude`): the prompt hook then looks
+  nothing up and says nothing. A session that is already running has no
+  switch: what was recalled is background, and each prompt still goes to
+  the store, and to conversation search if that is installed, as a query.
 - *Narrow it to specific projects instead:* first remove the Sill entries
   from `~/.claude/settings.json` and `~/.codex/hooks.json`, as under
   *Everywhere* below. Then run `./install.sh --hooks-for <path>` once for

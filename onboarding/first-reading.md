@@ -15,8 +15,9 @@ Ask what to call them, and record it:
 sill identity set --person "<what they said>"
 ```
 
-If you cannot write there, ask them to run it. From here on their words are stored under that name, and
-yours under `instance` until you have a name of your own.
+If you cannot write there, ask them to run it. From here on, store their words with `speaker` set to that
+name, and what you notice yourself with `speaker` set to `instance` until you have a name of your own.
+Set it on every memory: the store does not fill it in from the card.
 
 Ask what you may read. They choose: a folder of papers, a project, notes, and, if they ran the backfill,
 their earlier conversations with assistants. Stay inside what they named. If something they named leads

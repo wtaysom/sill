@@ -148,6 +148,9 @@ install for whoever reads the card later, and nothing else depends on them:
 example is Claude Code alone with hooks in one project. For both clients
 with `--scope home`, the second line is
 `sill identity set --engine claude --scope home --harnesses claude,codex`.
+If a card already exists, `init` says so and leaves it as it is, and the
+second line would overwrite those three fields: look at `sill identity
+show` first.
 
 ```bash
 sill identity init

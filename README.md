@@ -333,7 +333,8 @@ or your name in it, the assistant's context opens with one more line,
 ahead of the `[TIME]` line, such as `[IDENTITY] You are Ada, the Sill
 instance that works with Grace. Your charter: /home/grace/notes/charter.md.`
 It is read from the card at every prompt, so every session that Sill's
-hooks reach knows its name, what to call you and where its charter is.
+hooks reach is told whatever of these the card holds: its name, what to
+call you, where its charter is.
 Which sessions those are is the choice further down: one project, or
 every project. Your terminal summary does not show it. To see that a
 session has it, ask the assistant who it is; `sill identity show` prints
