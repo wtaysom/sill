@@ -7,8 +7,8 @@ on:
 
 jobs:
   backend-tests:
-    name: backend tests (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: backend tests (py${{ matrix.python-version }}${{ matrix.where }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -17,10 +17,34 @@ jobs:
         # installer builds Sill's environment with whatever `python3` a
         # person has, and the hooks run under it on every prompt: a Mac with
         # Homebrew has 3.15 today. The smoke tests need no DB or network.
+        os: [ubuntu-latest]
         python-version: ["3.10", "3.12", "3.13", "3.14", "3.15"]
+        # Most people who install Sill are on an Apple-silicon Mac, where the
+        # installer's scripts run under the system's own bash 3.2 and BSD
+        # tools. Their tests run there too, and the launchd test runs nowhere
+        # else. GitHub's Apple-silicon runners cannot run Docker, so these
+        # jobs install nothing for real.
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+            where: ", macOS arm64"
+          - os: macos-latest
+            python-version: "3.14"
+            where: ", macOS arm64"
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: The bash the installer's tests will meet is the Mac's own
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          uname -sm
+          command -v bash
+          bash --version | head -n 1
+          # These jobs are here for the bash a Mac ships with. If the runner
+          # ever puts a newer one first on PATH, say so instead of passing.
+          test "$(bash -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')" = 3.2
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -127,11 +151,23 @@ jobs:
         run: docker rm -fv sill_test_ci || true
 
   native-linux-runtime:
-    name: cold install and MCP round trip (Linux amd64)
-    runs-on: ubuntu-24.04
+    name: cold install and MCP round trip (Linux ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 65
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel and Arm. The installer is given no embedding image: on each
+        # machine it must choose the one built for that machine. The script
+        # is told which architecture this job means, and it refuses a runner
+        # or a Docker engine of another.
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,12 +176,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Required native runtime rehearsal with real TEI
-        run: python -I .github/scripts/native_linux_runtime.py "${RUNNER_TEMP}/sill-native-evidence"
+        run: python -I .github/scripts/native_linux_runtime.py "${RUNNER_TEMP}/sill-native-evidence" "${{ matrix.arch }}"
       - name: Save installer, initdb, readiness and MCP evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-linux-runtime-evidence
+          name: native-linux-runtime-evidence-${{ matrix.arch }}
           path: ${{ runner.temp }}/sill-native-evidence
           if-no-files-found: error
 
@@ -178,11 +214,21 @@ jobs:
           if-no-files-found: error
 
   v03-upgrade:
-    name: v0.3.0 install upgraded in place, then used (Linux amd64)
-    runs-on: ubuntu-24.04
+    name: v0.3.0 install upgraded in place, then used (Linux ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel and Arm. Nothing here names an embedding image: v0.3.0's
+        # installer chooses one from the Docker engine, as today's does.
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -201,11 +247,11 @@ jobs:
       # ordinary recall. The job tests each switch alone and both together.
       # hook/shown.json records what an assistant would see for each message.
       - name: Required upgrade rehearsal from a v0.3.0 install with memories in it
-        run: python -I .github/scripts/v03_upgrade_rehearsal.py "${RUNNER_TEMP}/sill-v03-upgrade-evidence"
+        run: python -I .github/scripts/v03_upgrade_rehearsal.py "${RUNNER_TEMP}/sill-v03-upgrade-evidence" "${{ matrix.arch }}"
       - name: Save installer, upgrade, MCP, container and hook evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v03-upgrade-evidence
+          name: v03-upgrade-evidence-${{ matrix.arch }}
           path: ${{ runner.temp }}/sill-v03-upgrade-evidence
           if-no-files-found: error

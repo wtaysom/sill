@@ -18,7 +18,13 @@ place in them is real.
 
 The install is the default one: default container names and ports. On a
 personal machine those may belong to somebody's real store, so this runs only
-on a disposable GitHub-hosted Linux amd64 runner and never removes anything.
+on a disposable GitHub-hosted Linux runner and never removes anything.
+
+It runs on amd64 and on arm64. The workflow names the architecture it means
+to test, and a runner or a Docker engine of another is refused. Nothing
+names an embedding image: v0.3.0's installer chooses one for the engine.
+After the install and again after the upgrade, every container's image must
+be one built for that architecture, and what each was built for is recorded.
 """
 import asyncio
 import gzip
@@ -56,6 +62,9 @@ REQUIRED = ("bash", "cat", "date", "dirname", "env", "git", "gzip", "ln", "mkdir
             "sed", "sh", "sleep")
 OPTIONAL = ("basename", "chmod", "cp", "crontab", "cut", "grep", "head", "id", "ls",
             "readlink", "sort", "tail", "tar", "touch", "tr", "uname", "wc")
+# One architecture has several names: Python and uname use the first of each
+# pair, the engine either, and Docker's own are amd64 and arm64.
+ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 HERE = Path(__file__).resolve().parent
 MEMORIES_FILE = HERE / "v03_rehearsal_memories.jsonl"
@@ -101,6 +110,29 @@ def sibling(name):
 
 def on_a_hosted_runner():
     return os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+
+
+def check_architecture(arch, system, machine, what="runner"):
+    """The runner, its Docker engine or a container's image is of the Linux machine this job was told to test."""
+    require(arch in ARCHITECTURES.values(), f"unknown architecture {arch!r}: name amd64 or arm64")
+    require(system.lower() == "linux" and ARCHITECTURES.get(machine.strip().lower()) == arch,
+            f"this job is to test Linux {arch}; the {what} is {system} {machine}")
+
+
+def check_images(docker, images, arch, found):
+    """Each container's image is a Linux one built for the architecture this job tests.
+
+    A container that is running shows only that the engine could start its
+    image, and an engine that can emulate another machine starts that machine's
+    images too. What the engine says of every image goes into `found` before
+    any of it is judged, so the evidence holds all of it when one is wrong.
+    """
+    for service, image_id in sorted(images.items()):
+        image, = json.loads(docker("image", "inspect", image_id))
+        found[service] = dict(id=image["Id"], os=image["Os"], architecture=image["Architecture"],
+                              repo_tags=image.get("RepoTags") or [], repo_digests=image.get("RepoDigests") or [])
+    for service, image in found.items():
+        check_architecture(arch, image["os"], image["architecture"], f"{service} image")
 
 
 def run(*args, cwd=None, env=None, timeout=60):
@@ -303,10 +335,10 @@ async def mcp_calls(registry, calls, seconds):
     return await asyncio.wait_for(converse(), seconds)
 
 
-def rehearse(source, temporary, evidence, report):
+def rehearse(source, temporary, evidence, report, arch):
     require(on_a_hosted_runner(),
             "use a disposable GitHub-hosted runner: a default install takes the default container names and ports")
-    require(platform.system() == "Linux" and platform.machine() == "x86_64", "native Linux x86_64 host required")
+    check_architecture(arch, platform.system(), platform.machine())
     home, checkout, outside, project = (temporary / name for name in ("home", "sill", "elsewhere", "project"))
     for path in (home, outside, project, home / ".codex"):
         path.mkdir(mode=0o700)
@@ -358,6 +390,11 @@ def rehearse(source, temporary, evidence, report):
                 ports={port: sorted((b["HostIp"], b["HostPort"]) for b in bindings)
                        for port, bindings in (info["NetworkSettings"]["Ports"] or {}).items() if bindings})
         return state
+
+    def images(state, when):
+        """Put what each container's image was built for in the evidence, then require this job's machine."""
+        check_images(docker, {service: container["image"] for service, container in state.items()}, arch,
+                     report.setdefault("images", {}).setdefault(when, {}))
 
     def store():
         return dict(ledger=psql("SELECT json_agg(migration_id ORDER BY migration_id) FROM schema_migrations"),
@@ -437,9 +474,12 @@ def rehearse(source, temporary, evidence, report):
         return hook_use.Hooks(state, evidence / "hook", dict(HOME=str(home), PATH=str(tools), LANG="C.UTF-8"),
                               project, settings, transcripts, messages["history"]["session"])
 
+    engine_os, engine_arch = docker("info", "--format", "{{.OSType}} {{.Architecture}}").split()
+    check_architecture(arch, engine_os, engine_arch, "Docker engine")
     report.update(candidate=candidate, old_tag=OLD_TAG, old_commit=git("rev-parse", "HEAD"),
-                  host=dict(os=platform.system(), arch=platform.machine()),
-                  engine=dict(version=docker("version", "--format", "{{.Server.Version}}"),
+                  host=dict(os=platform.system(), arch=platform.machine(), tested_as=arch),
+                  engine=dict(os=engine_os, arch=engine_arch,
+                              version=docker("version", "--format", "{{.Server.Version}}"),
                               compose=docker("compose", "version", "--short")))
 
     try:
@@ -456,6 +496,7 @@ def rehearse(source, temporary, evidence, report):
                 "backend/.env is not a private regular file")
         registered(OLD_VERSION)
         old_runtime = runtime()
+        images(old_runtime, OLD_TAG)
         require(psql("SELECT json_agg(migration_id ORDER BY migration_id) FROM schema_migrations") == old_ledger,
                 "the v0.3.0 store's migration ledger is not the tag's")
         old_hooks, events = installed_hooks()
@@ -525,6 +566,7 @@ def rehearse(source, temporary, evidence, report):
         compare_store(before, after)
         check_contents(sent, after["memories"])
         new_runtime = runtime()
+        images(new_runtime, "upgraded")
         require(new_runtime["db"]["id"] == old_runtime["db"]["id"],
                 "the upgrade replaced the database container of a v0.3.0 install")
         for service in ("db", "embeddings", "rabbitmq"):
@@ -617,13 +659,13 @@ def write_report(evidence, report):
     (evidence / "evidence.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
-def main(evidence):
+def main(evidence, arch):
     evidence.mkdir(parents=True, exist_ok=False)
     report = dict(result="failed", phase="guard")
     write_report(evidence, report)
     with tempfile.TemporaryDirectory(prefix="sill-v03-upgrade-") as tmp:
         try:
-            rehearse(Path(__file__).resolve().parents[2], Path(tmp).resolve(), evidence, report)
+            rehearse(Path(__file__).resolve().parents[2], Path(tmp).resolve(), evidence, report, arch)
             report.update(result="passed", phase="complete")
         except Exception as exc:
             report["failure"] = redact(f"{type(exc).__name__}: {exc}", Path(tmp).resolve())
@@ -636,5 +678,7 @@ def main(evidence):
 if __name__ == "__main__":
     if sys.argv[1] == "--mcp":
         print(json.dumps(asyncio.run(mcp_calls(Path(sys.argv[2]), json.loads(sys.argv[3]), int(sys.argv[4])))))
+    elif len(sys.argv) != 3:
+        raise SystemExit("usage: v03_upgrade_rehearsal.py EVIDENCE_DIRECTORY amd64|arm64")
     else:
-        raise SystemExit(main(Path(sys.argv[1]).resolve()))
+        raise SystemExit(main(Path(sys.argv[1]).resolve(), sys.argv[2]))

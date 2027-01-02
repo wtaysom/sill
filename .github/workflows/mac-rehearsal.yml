@@ -1,0 +1,151 @@
+name: Mac rehearsal
+
+# An experiment, kept out of CI. A first install of Sill on a Mac with a real
+# Docker engine: the Mac's own bash 3.2 and BSD tools run the installer, and
+# the engine is a Linux virtual machine reached through a forwarded socket and
+# forwarded ports, as it is for everyone who runs Docker on a Mac.
+#
+# It runs on an Intel Mac because GitHub's Apple-silicon runners cannot start a
+# virtual machine. It may fail for reasons that are not Sill's: Homebrew no
+# longer ships ready-built programs for Intel Macs, so the ones installed below
+# are compiled on the runner, and the virtual machine itself runs inside one.
+#
+# It runs only when someone asks: the "Run workflow" button on the repository's
+# Actions page, or `gh workflow run mac-rehearsal.yml`. GitHub offers both only
+# once this file is on the default branch. Nothing else starts it: no push, no
+# pull request (not even one that changes this file or the script it runs) and
+# no schedule. It compiles its tools on the runner before it installs anything,
+# so starting it is a person's decision each time.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac-cold-install:
+    name: cold install and MCP round trip (Intel Mac, colima)
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Record what this Mac is
+        run: |
+          mkdir -p "${RUNNER_TEMP}/sill-mac-evidence/host"
+          {
+            sw_vers
+            uname -sm
+            /bin/bash --version | head -n 1
+            python3 --version
+            sysctl -n hw.ncpu hw.memsize
+            df -h /
+            brew --version
+          } 2>&1 | tee "${RUNNER_TEMP}/sill-mac-evidence/host/machine.txt"
+
+      # docker is the command-line program only. Compose builds images through
+      # the buildx plugin, which Homebrew packages separately. colima brings
+      # lima, which starts the virtual machine.
+      - name: Install the Docker command-line program, its plugins and colima with Homebrew
+        # A build that stalls is stopped here, not at the job's limit.
+        timeout-minutes: 60
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: |
+          set -o pipefail
+          brew install docker docker-buildx docker-compose colima 2>&1 |
+            tee "${RUNNER_TEMP}/sill-mac-evidence/host/brew-install.log"
+
+      # Homebrew puts the plugins where the docker program does not look unless
+      # it is told. The rehearsal gives the installer an empty home folder, so
+      # the setting cannot live in ~/.docker: it goes in a folder of its own,
+      # which the rehearsal passes on.
+      - name: Tell docker where Homebrew put its plugins
+        run: |
+          mkdir -p "${RUNNER_TEMP}/docker-config"
+          printf '{"cliPluginsExtraDirs": ["%s/lib/docker/cli-plugins"]}\n' "$(brew --prefix)" \
+            > "${RUNNER_TEMP}/docker-config/config.json"
+          echo "DOCKER_CONFIG=${RUNNER_TEMP}/docker-config" >> "${GITHUB_ENV}"
+
+      # colima's own default is 2 CPUs and 2 GiB, too little to compile the
+      # database extensions and hold the embedding model. The runner has 4 CPUs
+      # and 14 GB.
+      - name: Start a Linux virtual machine with a Docker engine
+        # A start that hangs is stopped here, not at the job's limit.
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          colima start --runtime docker --cpu 4 --memory 8 2>&1 |
+            tee "${RUNNER_TEMP}/sill-mac-evidence/host/colima-start.log"
+          # Which folder colima keeps its files in, the engine's socket among
+          # them, depends on the runner (COLIMA_HOME, XDG_CONFIG_HOME, whether
+          # ~/.colima exists). colima writes the socket's address into a docker
+          # context named colima, in the DOCKER_CONFIG folder set above. Read
+          # it from there.
+          endpoint="$(docker context inspect colima --format '{{.Endpoints.docker.Host}}')"
+          echo "colima's docker context names the engine at: ${endpoint}"
+          case "${endpoint}" in
+            unix:///*) ;;
+            *) echo "That is not the address of a unix socket." >&2; exit 1 ;;
+          esac
+          echo "DOCKER_HOST=${endpoint}" >> "${GITHUB_ENV}"
+
+      - name: Check the engine and both plugins answer
+        run: |
+          set -o pipefail
+          # colima's start waits for the engine to answer inside the virtual
+          # machine, and colima's own CI then pauses before it first uses
+          # docker from the Mac. Ask for up to a minute before the checks
+          # below call it a failure.
+          for attempt in $(seq 1 12); do
+            if docker version > /dev/null 2>&1; then
+              break
+            fi
+            echo "No answer from the engine at ${DOCKER_HOST} (attempt ${attempt} of 12)."
+            sleep 5
+          done
+          test -S "${DOCKER_HOST#unix://}"
+          {
+            colima status
+            docker version
+            docker info
+            docker compose version
+            docker buildx version
+          } 2>&1 | tee "${RUNNER_TEMP}/sill-mac-evidence/host/engine.txt"
+
+      - name: Cold install and MCP round trip with real TEI
+        env:
+          # Sill's MCP dependency needs the cryptography package, which has
+          # published no ready-built file for Intel Macs since its version 49.
+          # Without this, pip takes the newest version and tries to compile it,
+          # which needs a Rust compiler. With it, pip takes the newest version
+          # that has a ready-built file. Apple-silicon Macs do not need it.
+          PIP_PREFER_BINARY: "1"
+        run: python -I .github/scripts/native_linux_runtime.py "${RUNNER_TEMP}/sill-mac-evidence/rehearsal" amd64
+
+      - name: Record what the engine held at the end
+        if: always()
+        run: |
+          {
+            colima status
+            docker ps -a
+            docker images
+            docker volume ls
+            docker system df
+            df -h /
+          } > "${RUNNER_TEMP}/sill-mac-evidence/host/after.txt" 2>&1 || true
+          cp "${HOME}"/.colima/_lima/colima/*.log "${RUNNER_TEMP}/sill-mac-evidence/host/" 2>/dev/null || true
+
+      - name: Save host, installer, initdb, readiness and MCP evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-rehearsal-evidence
+          path: ${{ runner.temp }}/sill-mac-evidence
+          if-no-files-found: error

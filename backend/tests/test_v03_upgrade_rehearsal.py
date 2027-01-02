@@ -290,14 +290,14 @@ def test_it_refuses_to_run_anywhere_but_a_hosted_runner(rehearsal, tmp_path, mon
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
     evidence = tmp_path / "evidence"
-    assert rehearsal["main"](evidence) == 1
+    assert rehearsal["main"](evidence, "amd64") == 1
     report = json.loads((evidence / "evidence.json").read_text())
     assert report["result"] == "failed" and report["phase"] == "guard"
     assert "GitHub-hosted runner" in report["failure"]
     assert not called.exists()
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
-    assert rehearsal["main"](tmp_path / "evidence-2") == 1 and not called.exists()
+    assert rehearsal["main"](tmp_path / "evidence-2", "arm64") == 1 and not called.exists()
 
 
 def test_its_script_runner_refuses_off_a_hosted_runner_too(rehearsal, tmp_path, monkeypatch):
@@ -310,6 +310,100 @@ def test_its_script_runner_refuses_off_a_hosted_runner_too(rehearsal, tmp_path, 
     with pytest.raises(RuntimeError, match="GitHub-hosted runner"):
         rehearsal["script"](program, tmp_path, {}, tmp_path, "log", tmp_path, 5)
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("arch, system, machine", [
+    ("amd64", "Linux", "x86_64"), ("arm64", "Linux", "aarch64"),
+    ("amd64", "linux", "x86_64"), ("arm64", "linux", "aarch64"), ("arm64", "linux", "arm64"),   # as the engine says it
+])
+def test_the_runner_and_the_engine_pass_when_they_are_the_machine_the_job_names(rehearsal, arch, system, machine):
+    rehearsal["check_architecture"](arch, system, machine)
+
+
+@pytest.mark.parametrize("arch, system, machine, message", [
+    ("arm64", "Linux", "x86_64", "to test Linux arm64; the runner is Linux x86_64"),
+    ("amd64", "Linux", "aarch64", "to test Linux amd64; the runner is Linux aarch64"),
+    ("arm64", "Darwin", "arm64", "the runner is Darwin arm64"),
+    ("amd64", "Linux", "riscv64", "the runner is Linux riscv64"),
+    ("x86_64", "Linux", "x86_64", "unknown architecture 'x86_64'"),
+    ("", "Linux", "x86_64", "unknown architecture ''"),
+])
+def test_a_runner_of_another_machine_is_refused(rehearsal, arch, system, machine, message):
+    with pytest.raises(RuntimeError, match=message):
+        rehearsal["check_architecture"](arch, system, machine)
+    with pytest.raises(RuntimeError, match="Docker engine is" if "runner is" in message else message):
+        rehearsal["check_architecture"](arch, system, machine, "Docker engine")
+
+
+def test_a_hosted_runner_of_the_wrong_architecture_is_refused_before_any_command(rehearsal, tmp_path, monkeypatch):
+    """The job for one architecture cannot pass on a runner of the other."""
+    called = tmp_path / "a-command-was-called"
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("docker", "git", "bash"):
+        (tools / name).write_text(f"#!/bin/sh\ntouch '{called}'\n")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
+    platform = rehearsal["platform"]
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    for arch, machine in (("arm64", "x86_64"), ("amd64", "aarch64")):
+        monkeypatch.setattr(platform, "machine", lambda machine=machine: machine)
+        evidence = tmp_path / f"evidence-{arch}"
+        assert rehearsal["main"](evidence, arch) == 1
+        report = json.loads((evidence / "evidence.json").read_text())
+        assert report["phase"] == "guard" and f"to test Linux {arch}; the runner is Linux {machine}" in report["failure"]
+        assert not called.exists()
+
+
+def engine(rehearsal, arch, **changes):
+    """A stand-in docker that says what each of four images was built for, and the image each container runs."""
+    said = {f"sha256:{service}": dict(Id=f"sha256:{service}", Os="linux", Architecture=arch,
+                                      RepoTags=[f"fixture-{service}:latest"], RepoDigests=None)
+            for service in rehearsal["CONTAINERS"]}
+    for service, change in changes.items():
+        said[f"sha256:{service}"].update(change)
+
+    def docker(*args):
+        assert args[:2] == ("image", "inspect") and len(args) == 3
+        return json.dumps([said[args[2]]])
+
+    return docker, {service: f"sha256:{service}" for service in rehearsal["CONTAINERS"]}
+
+
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+def test_every_containers_image_must_be_a_linux_one_built_for_the_machine_the_job_names(rehearsal, arch):
+    """A container that runs is not enough: an engine that can emulate the other machine starts its images too."""
+    check, services = rehearsal["check_images"], sorted(rehearsal["CONTAINERS"])
+    other = {"amd64": "arm64", "arm64": "amd64"}[arch]
+    found = {}
+    pulled = dict(RepoTags=None, RepoDigests=["fixture/tei@sha256:feed"])
+    check(*engine(rehearsal, arch, embeddings=pulled), arch, found)
+    assert sorted(found) == services and len(services) == 4
+    assert found["db"] == dict(id="sha256:db", os="linux", architecture=arch, repo_tags=["fixture-db:latest"],
+                               repo_digests=[])
+    assert found["embeddings"] == dict(id="sha256:embeddings", os="linux", architecture=arch, repo_tags=[],
+                                       repo_digests=["fixture/tei@sha256:feed"])
+    for service in services:
+        found = {}
+        with pytest.raises(RuntimeError, match=f"to test Linux {arch}; the {service} image is linux {other}"):
+            check(*engine(rehearsal, arch, **{service: dict(Architecture=other)}), arch, found)
+        # Written down before it was judged: the evidence holds all four, the wrong one among them.
+        assert sorted(found) == services
+        assert [name for name in services if found[name]["architecture"] == other] == [service]
+    with pytest.raises(RuntimeError, match="the db image is windows"):
+        check(*engine(rehearsal, arch, db=dict(Os="windows")), arch, {})
+    with pytest.raises(RuntimeError, match="unknown architecture 'x86_64'"):
+        check(*engine(rehearsal, arch), "x86_64", {})
+
+
+def test_the_images_are_checked_after_the_old_install_and_again_after_the_upgrade():
+    """Each time straight after the containers are read, and under its own name in the evidence."""
+    source = SCRIPT.read_text()
+    assert "        old_runtime = runtime()\n        images(old_runtime, OLD_TAG)\n" in source
+    assert '        new_runtime = runtime()\n        images(new_runtime, "upgraded")\n' in source
+    assert source.count("        images(") == 2 and 'report.setdefault("images", {}).setdefault(when, {})' in source
 
 
 def test_the_workflow_runs_it_with_the_tag_it_starts_from():
