@@ -1,4 +1,13 @@
-"""Cold Sill installer acceptance on a disposable GitHub-hosted Linux amd64 VM."""
+"""Cold Sill installer acceptance on a disposable GitHub-hosted runner.
+
+Three kinds of machine run it: Linux on amd64 and on arm64 with the runner's
+own Docker engine (ci.yml), and a Mac whose engine is a Linux virtual machine
+(mac-rehearsal.yml). The workflow names the architecture it means to test,
+and a runner or an engine of another is refused.
+
+The installer is told neither an embedding image nor a platform. It has to
+choose both from the engine, and its choice is checked against the machine.
+"""
 import asyncio
 from collections import Counter
 from datetime import datetime
@@ -22,9 +31,29 @@ from uuid import UUID, uuid4
 
 MODEL = "unsloth/embeddinggemma-300m"
 REVISION = "bfa3c846ac738e62aa61806ef9112d34acb1dc5a"
-IMAGE = ("ghcr.io/huggingface/text-embeddings-inference@"
-         "sha256:8de25e75ce39617f17f2f6c77d60a4f75b65e779ed5005420eb1400072a15c1c")
+# The image scripts/install_common.sh pins for each architecture of engine.
+IMAGES = {
+    "amd64": ("ghcr.io/huggingface/text-embeddings-inference@"
+              "sha256:8de25e75ce39617f17f2f6c77d60a4f75b65e779ed5005420eb1400072a15c1c"),
+    "arm64": ("ghcr.io/huggingface/text-embeddings-inference@"
+              "sha256:798cd7615e060a72ccbdf19aa0ada52289c6a0147490195bafaece6ce04d70f1"),
+}
+# One architecture has several names: Python and uname use the first of each
+# pair, the engine either, and an image Docker's own (amd64, arm64).
+ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+TOOLS = ("bash", "cat", "dirname", "git", "ln", "mkdir", "rm", "sed", "sleep", "tar")
+# On a Mac the installer also asks which kind of Mac it is on.
+MAC_TOOLS = ("uname", "sysctl")
+# What a Mac's workflow may hand to the installer besides the engine's socket:
+# where docker finds Homebrew's plugins, and pip's choice of ready-built files.
+MAC_PASSED_ON = ("DOCKER_CONFIG", "PIP_PREFER_BINARY")
 BUDGET = 1800
+# How long this script lets the installer run before it stops it: the cold
+# install, then the rerun. Linux has the pair it has always had. A Mac's engine
+# is a virtual machine inside the runner's own, and the images are built in
+# it, so a Mac is allowed more. BUDGET, the installer's own wait for healthy
+# services, is the same on both.
+INSTALL_LIMITS = {"Linux": (BUDGET + 1100, 360), "Darwin": (6000, 900)}
 SERVICES = {"db", "embeddings", "rabbitmq", "maintenance_worker"}
 VOLUMES = {"postgres_data", "embeddings_cache", "rabbitmq_data"}
 NETWORKS = {"private", "public"}
@@ -47,6 +76,41 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def on_a_hosted_runner():
+    return os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+
+
+def architecture(name):
+    """Docker's word for an architecture as Python, uname or the engine names it; None if it is neither."""
+    return ARCHITECTURES.get(name.strip().lower())
+
+
+def host_settings(system, environ):
+    """What the installer's environment takes from the kind of runner.
+
+    Linux is as this script has always had it. A Mac has no engine of its
+    own: the workflow starts one in a virtual machine and names its socket.
+    """
+    if system == "Linux":
+        return dict(LANG="C.UTF-8", DOCKER_HOST="unix:///var/run/docker.sock")
+    require(system == "Darwin", f"no rehearsal is written for {system}")
+    endpoint = environ.get("DOCKER_HOST", "")
+    require(endpoint.startswith("unix:///") and Path(endpoint[len("unix://"):]).is_socket(),
+            "on a Mac the workflow must set DOCKER_HOST to the unix socket of a running engine")
+    passed = {name: environ[name] for name in MAC_PASSED_ON if environ.get(name)}
+    # macOS has no C.UTF-8 locale, and its tar refuses names it cannot write in the current one.
+    return dict(passed, LANG="en_US.UTF-8", DOCKER_HOST=endpoint)
+
+
+def chosen_embeddings(log, arch):
+    """The image and platform the installer said it chose, which must be the pinned pair for this machine."""
+    said = re.findall(r"^Embeddings: (\S+) \((\S+)\)$", log, re.M)
+    expected = (IMAGES[arch], f"linux/{arch}")
+    require(said and set(said) == {expected},
+            f"the installer chose {sorted(set(said)) or 'no embedding image'}; this machine needs {expected}")
+    return dict(image=expected[0], platform=expected[1])
+
+
 def run(*args, cwd=None, env=None, timeout=45):
     result = subprocess.run(args, cwd=cwd, env=env, text=True, errors="replace",
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
@@ -63,7 +127,7 @@ def redact(value, temporary):
     return value.replace(str(temporary), "<fixture>").replace("sill_password", "<fixture-password>")
 
 
-def installer_path(directory):
+def installer_path(directory, system="Linux"):
     # The installer checks PATH for pipx and agent CLIs. Expose only the real
     # commands used by its shell scripts and the CI fixture setup.
     directory.mkdir(mode=0o700)
@@ -71,12 +135,16 @@ def installer_path(directory):
     docker = shutil.which("docker")
     require(docker, "Docker CLI is missing on the runner")
     (directory / "docker").symlink_to(Path(docker).resolve())
-    for name in ("bash", "cat", "dirname", "git", "ln", "mkdir", "rm", "sed", "sleep", "tar"):
+    for name in TOOLS:
         command = shutil.which(name, path=os.defpath)
         require(command, f"required system command is missing: {name}")
         (directory / name).symlink_to(command)
     if crontab := shutil.which("crontab", path=os.defpath):
         (directory / "crontab").symlink_to(crontab)
+    for name in MAC_TOOLS if system == "Darwin" else ():
+        # sysctl is in /usr/sbin, which os.defpath leaves out.
+        if command := shutil.which(name, path=os.defpath + os.pathsep + "/usr/sbin"):
+            (directory / name).symlink_to(command)
     return str(directory)
 
 
@@ -95,6 +163,8 @@ def schedule_state(home, env):
     directories = [home / ".config/systemd/user", home / ".local/share/systemd/user"]
     directories += [Path("/etc/systemd") / scope for scope in ("system", "user")]
     require(not any(any(path.rglob(unit)) for path in directories), "beat systemd unit exists")
+    # The home folder is the fixture's own, so anything of Sill's here is the installer's.
+    require(not any((home / "Library/LaunchAgents").glob("*sill*")), "beat launch agent exists")
     if shutil.which("crontab", path=env["PATH"]):
         cron = subprocess.run(["crontab", "-l"], env=env, capture_output=True, text=True, timeout=15)
         require(cron.returncode == 0 or (cron.returncode == 1 and "no crontab for" in cron.stderr),
@@ -106,6 +176,7 @@ def schedule_state(home, env):
 
 
 def install(checkout, cwd, env, evidence, name, timeout, *flags):
+    require(on_a_hosted_runner(), "the installer is run only on a disposable GitHub-hosted runner")
     log = cwd / name
     started = time.monotonic()
     with log.open("w") as stream:
@@ -306,7 +377,21 @@ def snapshot(docker, owned, checkout, pack, store):
     validate_seed_rows(rows, pack)
 
 
-def runtime_evidence(docker, owned, project, ports, installed, checkout, outside, env, version):
+def checked_images(docker, containers, arch):
+    """Every container runs an image built for this machine, and the embeddings one is the image pinned for it."""
+    images = {}
+    for name, info in containers.items():
+        image, = json.loads(docker("image", "inspect", info["Image"]))
+        require(image["Os"] == "linux" and image["Architecture"] == arch,
+                f"{name} image is {image['Os']}/{image['Architecture']}, not native linux/{arch}")
+        images[name] = dict(id=image["Id"], repo_digests=image["RepoDigests"] or [])
+    require(containers["embeddings"]["Config"]["Image"] == IMAGES[arch]
+            and IMAGES[arch] in images["embeddings"]["repo_digests"],
+            f"embeddings container did not run the TEI image pinned for {arch}")
+    return images
+
+
+def runtime_evidence(docker, owned, project, ports, installed, checkout, outside, env, version, arch):
     containers = {name: owned[name] for name in SERVICES}
     for service, (volume, destination) in MOUNTS.items():
         mounts = containers[service]["Mounts"]
@@ -323,14 +408,7 @@ def runtime_evidence(docker, owned, project, ports, installed, checkout, outside
                 (name == "maintenance_worker" or info["State"]["Health"]["Status"] == "healthy"),
                 f"{name} is not running/healthy")
     tei = containers["embeddings"]
-    images = {}
-    for name, info in containers.items():
-        image, = json.loads(docker("image", "inspect", info["Image"]))
-        require(image["Os"] == "linux" and image["Architecture"] == "amd64",
-                f"{name} image is not native Linux amd64")
-        images[name] = dict(id=image["Id"], repo_digests=image["RepoDigests"] or [])
-    require(tei["Config"]["Image"] == IMAGE and IMAGE in images["embeddings"]["repo_digests"],
-            "embeddings container did not run the pinned TEI image")
+    images = checked_images(docker, containers, arch)
     info = json.loads(docker("exec", tei["Id"], "curl", "-fsS", "http://localhost:80/info"))
     require(info.get("model_id") == MODEL and info.get("model_sha") == REVISION, "wrong live TEI model/revision")
     vector, = json.loads(docker("exec", tei["Id"], "curl", "-fsS", "http://localhost:80/embed",
@@ -353,17 +431,19 @@ def runtime_evidence(docker, owned, project, ports, installed, checkout, outside
                 finite=True, l2_norm=round(norm, 6), versions=versions)
 
 
-def rehearse(source, temporary, evidence, report):
-    require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
-            "use a disposable GitHub-hosted runner")
-    require(platform.system() == "Linux" and platform.machine() == "x86_64", "native Linux x86_64 host required")
+def rehearse(source, temporary, evidence, report, arch):
+    require(on_a_hosted_runner(), "use a disposable GitHub-hosted runner")
+    system, machine = platform.system(), platform.machine()
+    require(arch in IMAGES, f"unknown architecture {arch!r}: name amd64 or arm64")
+    require(architecture(machine) == arch, f"this job is to test {arch}; the runner is {system} {machine}")
+    host = host_settings(system, os.environ)
+    cold_limit, rerun_limit = INSTALL_LIMITS[system]
     home = temporary / "private home"
     checkout = temporary / "committed checkout"
     outside = temporary / "other cwd"
     for path in (home, checkout, outside, home / ".codex", home / ".claude"):
         path.mkdir(mode=0o700)
-    env = dict(HOME=str(home), PATH=installer_path(temporary / "bin"), LANG="C.UTF-8",
-               DOCKER_HOST="unix:///var/run/docker.sock", PIP_CONFIG_FILE=os.devnull)
+    env = dict(host, HOME=str(home), PATH=installer_path(temporary / "bin", system), PIP_CONFIG_FILE=os.devnull)
     config = home / ".codex/config.toml"
     claude = home / ".claude.json"
     config.write_text(CODEX_CONFIG)
@@ -379,18 +459,22 @@ def rehearse(source, temporary, evidence, report):
     ports = loopback_ports()
 
     def docker(*args, **kwargs):
+        require(on_a_hosted_runner(), "docker is run only on a disposable GitHub-hosted runner")
         return run("docker", *args, cwd=outside, env=env, **kwargs)
 
     engine_os, engine_arch = docker("info", "--format", "{{.OSType}} {{.Architecture}}").split()
-    require(engine_os == "linux" and engine_arch in {"amd64", "x86_64"}, "native Linux amd64 engine required")
-    report.update(commit=commit, expected_version=version, host=dict(os=platform.system(), arch=platform.machine()),
+    require(engine_os == "linux" and architecture(engine_arch) == arch,
+            f"a Linux {arch} engine is required; this one is {engine_os} {engine_arch}")
+    report.update(commit=commit, expected_version=version,
+                  host=dict(os=system, arch=machine, tested_as=arch,
+                            passed_on=sorted(name for name in MAC_PASSED_ON if name in host)),
                   engine=dict(os=engine_os, arch=engine_arch, endpoint=env["DOCKER_HOST"],
                               version=docker("version", "--format", "{{.Server.Version}}"),
                               compose=docker("compose", "version", "--short")),
                   project=project, ports=ports, bind="127.0.0.1", readiness_budget_seconds=BUDGET)
     env_file = backend / ".env"
-    settings = dict(COMPOSE_PROJECT_NAME=project, SILL_BIND_ADDR="127.0.0.1", **ports,
-                    EMBEDDING_IMAGE=IMAGE, EMBEDDING_PLATFORM="linux/amd64", EMBEDDING_MODEL_ID=MODEL,
+    # No image and no platform: named here, they would override the installer's own choice.
+    settings = dict(COMPOSE_PROJECT_NAME=project, SILL_BIND_ADDR="127.0.0.1", **ports, EMBEDDING_MODEL_ID=MODEL,
                     EMBEDDING_REVISION=REVISION, EMBEDDING_DIMENSION=768, SILL_INSTALL_WAIT_HEALTHY_S=BUDGET)
     for service in SERVICES:
         settings[f"SILL_{service.upper()}_CONTAINER"] = f"{project}_{service}"
@@ -420,8 +504,9 @@ def rehearse(source, temporary, evidence, report):
     report["preflight"] = dict(services=services, containers=sorted(f"{project}_{s}" for s in SERVICES),
                                absent_volumes=sorted(f"{project}_{v}" for v in VOLUMES),
                                absent_networks=sorted(f"{project}_{n}" for n in NETWORKS),
-                               model_cache="absent before install", embedding_platform="linux/amd64",
-                               requested_image=IMAGE, requested_model=MODEL, requested_revision=REVISION)
+                               model_cache="absent before install", embedding_image="left to the installer",
+                               expected_platform=f"linux/{arch}", expected_image=IMAGES[arch],
+                               requested_model=MODEL, requested_revision=REVISION)
     pack = [json.loads(line) for line in (checkout / "seed/methodology.jsonl").read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
     require(bool(pack), "methodology seed pack is empty")
@@ -456,23 +541,28 @@ def rehearse(source, temporary, evidence, report):
 
     try:
         phase("cold prompted install")
-        report["cold_install_seconds"] = install(checkout, outside, env, evidence, "install-cold.log", BUDGET + 1100,
+        report["cold_install_seconds"] = install(checkout, outside, env, evidence, "install-cold.log", cold_limit,
                                                 "--embedding-profile", "embeddinggemma-search-v1", "--client", "codex")
         report["cold_readiness_seconds"] = readiness((evidence / "install-cold.log").read_text())
+        report["chosen_embeddings"] = chosen_embeddings((evidence / "install-cold.log").read_text(), arch)
         resources = owned()
         snapshot(docker, resources, checkout, pack, report.setdefault("cold_store", {}))
-        report["runtime"] = runtime_evidence(docker, resources, project, ports, installed, checkout, outside, env, version)
+        report["runtime"] = runtime_evidence(docker, resources, project, ports, installed, checkout, outside, env,
+                                             version, arch)
         registered = registrations()
         require(schedule_state(home, env) == initial_schedule, "cold install changed the runner schedule")
         report["remember"] = probe("remember")
 
         phase("default raw rerun")
-        report["rerun_seconds"] = install(checkout, outside, env, evidence, "install-rerun.log", 360, "--client", "codex")
+        report["rerun_seconds"] = install(checkout, outside, env, evidence, "install-rerun.log", rerun_limit,
+                                          "--client", "codex")
         resources = owned()
         snapshot(docker, resources, checkout, pack, report.setdefault("rerun_store", {}))
         require(report["rerun_store"] == report["cold_store"],
                 "default raw rerun changed the profile, creation receipt, operations, ledger or seed rows")
-        rerun = runtime_evidence(docker, resources, project, ports, installed, checkout, outside, env, version)
+        require(chosen_embeddings((evidence / "install-rerun.log").read_text(), arch) == report["chosen_embeddings"],
+                "the rerun chose another embedding image")
+        rerun = runtime_evidence(docker, resources, project, ports, installed, checkout, outside, env, version, arch)
         require(rerun["images"]["embeddings"] == report["runtime"]["images"]["embeddings"],
                 "default raw rerun changed the TEI image")
         report["rerun_runtime"] = rerun
@@ -507,17 +597,20 @@ def write_report(evidence, report):
     (evidence / "evidence.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
-def main(evidence):
+def main(evidence, arch):
     evidence.mkdir(parents=True, exist_ok=False)
     report = dict(result="failed", phase="preflight")
     write_report(evidence, report)
     with tempfile.TemporaryDirectory(prefix="sill-native-") as tmp:
+        # A Mac's temporary folder is reached through a symlink. The installer names
+        # its checkout by the real path, and Compose labels what it creates with that.
+        temporary = Path(tmp).resolve()
         try:
-            rehearse(Path(__file__).resolve().parents[2], Path(tmp), evidence, report)
+            rehearse(Path(__file__).resolve().parents[2], temporary, evidence, report, arch)
             require("collection_failure" not in report, "runtime checks passed but owned logs could not be collected")
             report.update(result="passed", phase="complete")
         except Exception as exc:
-            report["failure"] = redact(f"{type(exc).__name__}: {exc}", Path(tmp))
+            report["failure"] = redact(f"{type(exc).__name__}: {exc}", temporary)
             print(report["failure"], file=sys.stderr)
         finally:
             write_report(evidence, report)
@@ -528,5 +621,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--mcp":
         _, _, mode, config_path, nonce, expected_version = sys.argv
         print(json.dumps(asyncio.run(mcp_probe(mode, Path(config_path), nonce, expected_version))))
+    elif len(sys.argv) != 3:
+        raise SystemExit("usage: native_linux_runtime.py EVIDENCE_DIRECTORY amd64|arm64")
     else:
-        raise SystemExit(main(Path(sys.argv[1]).resolve()))
+        raise SystemExit(main(Path(sys.argv[1]).resolve(), sys.argv[2]))

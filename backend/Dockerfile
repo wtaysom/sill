@@ -20,19 +20,36 @@ RUN cd /tmp && \
     make && \
     make install
 
-# 3. Install pgsql-http
+# The next two extensions are built at one named commit each, so that the
+# image a person builds on the day they install is the one CI built. Each
+# commit was the head of the branch this image has always built from:
+# pgsql-http's default branch and AGE's PG16 branch.
+#
+# To move one, read the branch's head with
+#   git ls-remote https://github.com/pramsey/pgsql-http.git HEAD
+#   git ls-remote https://github.com/apache/age.git refs/heads/PG16
+# put its full SHA in the ARG below, and let CI build the image and run the
+# schema and upgrade jobs on it before anyone installs from it. The clone
+# must contain the commit: one that a force-push has removed from every
+# branch cannot be checked out, and the build stops there.
+
+# 3. Install pgsql-http (default branch, as of 2027-01-02)
+ARG PGSQL_HTTP_COMMIT=ee52345b5929f63a3871685f85974f34b5fa8508
 RUN cd /tmp && \
     git clone https://github.com/pramsey/pgsql-http.git && \
     cd pgsql-http && \
+    git checkout --detach "$PGSQL_HTTP_COMMIT" && \
+    test "$(git rev-parse HEAD)" = "$PGSQL_HTTP_COMMIT" && \
     make && \
     make install
 
-# 4. Install Apache AGE (Graph) for PG16
+# 4. Install Apache AGE (Graph) for PG16 (branch PG16, as of 2027-01-02)
+ARG AGE_COMMIT=8c74fd24dd91bba54fdf4793fccd0fb7bd2bb9d8
 RUN cd /tmp && \
     git clone https://github.com/apache/age.git && \
     cd age && \
-    # AGE versioning can be tricky, ensuring we are on a PG16 compatible branch/tag
-    git checkout PG16 && \
+    git checkout --detach "$AGE_COMMIT" && \
+    test "$(git rev-parse HEAD)" = "$AGE_COMMIT" && \
     make && \
     make install
 
