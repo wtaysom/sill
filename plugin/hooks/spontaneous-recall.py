@@ -13,8 +13,10 @@ Queries two sources:
    (_recall_passages.py); anything shorter through recall_core.fused_recall(),
    which also looks up each rare name in the message by itself. A phrase the
    person put in quotation marks is looked up alone too (_recall_phrases.py).
-2. episodic-memory (optional) - conversation history via keyword search
-   Enabled only when SILL_EPISODIC_MEMORY_PATH is set and the CLI exists.
+2. episodic-memory (optional, a separate plugin) - a few lines of earlier conversations.
+   The plugin is found by itself where Claude Code records it; SILL_EPISODIC_MEMORY_PATH
+   overrides that or switches it off. A search that is switched on and cannot run says so
+   once a session (scripts/conversation_search.py, docs/conversation-search.md).
 
 Every prompt also gets a one-line [TIME] header. Its gap and count are the
 session's own, read from its transcript (_session_clock.py).
@@ -96,15 +98,21 @@ LONG_MESSAGE_CHARS = 2000  # past this a typed message is recalled for passage b
 # and a 2,000-character preview, and does not ask the model to read the file. Stay under.
 CONTEXT_CAP = 9500
 NOTICE_ROOM = 3000  # the most a pattern check may take of it
-# Episodic memory archive (optional integration)
-EPISODIC_CLI_ENV = os.environ.get("SILL_EPISODIC_MEMORY_PATH", "").strip()
-EPISODIC_CLI = Path(EPISODIC_CLI_ENV) if EPISODIC_CLI_ENV else None
-SUPERPOWERS_DIR = Path(
-    os.environ.get(
-        "PERSONAL_SUPERPOWERS_DIR",
-        Path.home() / ".config" / "superpowers",
-    )
-)
+# Conversation search through the episodic-memory plugin (optional). Where the plugin
+# and its index are is decided at each search, in scripts/conversation_search.py.
+_conversation_module_fault = None
+try:  # the module must never break a prompt
+    from scripts import conversation_search
+except Exception as exc:
+    conversation_search = None
+    _conversation_module_fault = type(exc).__name__  # logged when a search is first wanted
+# The lowest match, in the plugin's per cent, that is shown. Zero shows every result.
+MIN_CONVERSATION_MATCH = _env_int("SILL_RECALL_MIN_CONVERSATION_MATCH", 70, 100)
+# The most seconds one search may take, from 1 through 30. Why the default is what it
+# is stands beside it, at DEFAULT_SEARCH_SECONDS in scripts/conversation_search.py.
+_conversation_default_seconds = getattr(conversation_search, "DEFAULT_SEARCH_SECONDS", 10)
+CONVERSATION_SECONDS = (_env_int("SILL_RECALL_CONVERSATION_SECONDS", _conversation_default_seconds, 30)
+                        or _conversation_default_seconds)
 
 
 def log(message: str):
@@ -499,72 +507,182 @@ def query_memories_vector(prompt, keywords=None):
 extract_keywords = core.extract_keywords
 
 
-def search_episodic_memory(query: str) -> list[dict]:
-    """Search conversation archive using episodic-memory CLI (semantic search with indexing).
+conversation_fault = None     # the last search's Outcome when it could not run
+conversation_paused = False   # whether that fault began this session's pause
 
-    Skip the search when disabled or the episodic CLI is unavailable.
+
+def _run_conversation_search(args, *, timeout: float, **kwargs):
+    """Run the plugin's command inside this hook's own deadline.
+
+    Not through _run_with_budget: the plugin's command starts the real search as its
+    child, and when the time is up everything it started has to be stopped with it
+    (conversation_search.run_stopping_all)."""
+    remaining = _SUBPROCESS_DEADLINE - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(args, 0)
+    return conversation_search.run_stopping_all(args, timeout=min(timeout, remaining), **kwargs)
+
+
+def _conversation_context() -> tuple:
+    """(the payload; which client sent it; this session's key for a file name, or None;
+    the folder of the project the client was started in, or None; the names this
+    session's own conversation may be filed under).
+
+    A Codex prompt is read by what Codex sent and nothing else. A Codex session
+    started from inside Claude Code inherits Claude Code's session id and project
+    folder in its environment, and they are another session's.
     """
-    if MAX_CONVERSATIONS == 0 or EPISODIC_CLI is None or not EPISODIC_CLI.exists():
+    from _harness import detect
+
+    payload = globals().get("input_data")
+    payload = payload if isinstance(payload, dict) else {}
+    codex = detect(payload) == "codex"
+    cwd = payload.get("cwd")
+    project = (None if codex else os.environ.get("CLAUDE_PROJECT_DIR")) or (
+        cwd if isinstance(cwd, str) and cwd.strip() else None)
+    own = [payload.get("session_id")] + ([] if codex else [os.environ.get("CLAUDE_CODE_SESSION_ID")])
+    key = hook_session_path_key(hook_session_id(payload, env=os.environ))
+    return payload, ("codex" if codex else "claude-code"), key, project, own
+
+
+def search_episodic_memory(query: str) -> list[dict]:
+    """A few lines of earlier conversations, from the episodic-memory plugin.
+
+    [] when the search is off, the plugin is not installed or has no index yet, or
+    nothing cleared the floor. [] too when the search is switched on and could not
+    run; `conversation_fault` then holds why, for conversation_search_note().
+
+    A search is made only for a session this hook can name and can keep notes for
+    (conversation_search.begin_search): before it asks, it writes down that the
+    session is asking. A search that used its whole allowance, or never came back,
+    is the last one its session makes, so a slow search holds up one prompt of a
+    session at most; `conversation_paused` says that this prompt began that pause.
+    With no session id there is nothing to remember a pause by, and nothing to tell
+    the session's own conversation from an earlier one, so no search is made. Every
+    failure also leaves a record beside the log for `sill conversations check`,
+    which cannot see this hook's environment by itself.
+    """
+    global conversation_fault, conversation_paused, _conversation_module_fault
+    conversation_fault, conversation_paused = None, False
+    if conversation_search is None:
+        if MAX_CONVERSATIONS and _conversation_module_fault:
+            log(f"Conversation search module not loaded: {_conversation_module_fault}")
+            _conversation_module_fault = None
         return []
-
+    if MAX_CONVERSATIONS == 0:
+        return []
+    asking = []     # holds the session's key while this prompt's note that it is asking stands
+    wanted = False  # from the moment a search is about to be made, whatever stops it is said
     try:
-        env = os.environ.copy()
-        env["EPISODIC_MEMORY_CONFIG_DIR"] = str(SUPERPOWERS_DIR)
-        env["EPISODIC_MEMORY_READONLY"] = "1"
+        payload, client, key, project, own = _conversation_context()
 
-        result = _run_with_budget(
-            [str(EPISODIC_CLI), 'search', query, '--limit', str(MAX_CONVERSATIONS)],
-            capture_output=True,
-            text=True,
-            timeout=30,  # Longer timeout for semantic search
-            env=env,
-        )
+        def gate():
+            nonlocal wanted
+            word, why = conversation_search.begin_search(_SILL_LOG_DIR, key)
+            if word == "go":
+                asking.append(key)
+                wanted = True
+                return None
+            if word == "no-notes":
+                return "notes", str(_SILL_LOG_DIR), why
+            return ("lost",) if word == "lost" else ("", word)
 
-        if result.returncode != 0:
-            # Not its stderr: a search may echo the query it was given.
-            log(f"Episodic search failed (exit {result.returncode})")
+        outcome = conversation_search.search(
+            query, limit=MAX_CONVERSATIONS, run=_run_conversation_search, timeout=CONVERSATION_SECONDS,
+            project=project, gate=gate)
+        came_back = datetime.now().astimezone()
+        paused = bool(asking) and conversation_search.end_search(
+            _SILL_LOG_DIR, asking.pop(), slow=outcome.fault == "timeout")
+        if outcome.fault:
+            # Never the plugin's stderr or an exception's text: either can hold the
+            # query, and the query is the person's message.
+            detail = {"exit": f"failed (exit {outcome.detail})", "timeout": "timed out",
+                      "no-time": "had no time left in this hook's own allowance",
+                      "lost": "not made: an earlier search in this session never came back",
+                      "notes": f"not made: no note could be written beside this log ({outcome.why})",
+                      "error": f"error: {outcome.detail}"}.get(outcome.fault, f"could not run ({outcome.fault})")
+            log(f"Episodic search {detail}")
+            conversation_fault = outcome
+            conversation_paused = paused or outcome.fault == "lost"
+            if conversation_paused:
+                log("Conversation search paused for this session")
+            conversation_search.record_hook_fault(
+                _SILL_LOG_DIR, client, outcome, paused=conversation_paused, now=came_back, project=project)
             return []
-
-        # Parse CLI output - format is "N. [project, date] - match%\n   snippet\n   Lines..."
-        matches = []
-        lines = result.stdout.strip().split('\n')
-        i = 0
-        while i < len(lines) and len(matches) < MAX_CONVERSATIONS:
-            line = lines[i]
-            # Look for numbered result lines like "1. [-Users-..., 2026-01-08] - -15% match"
-            if re.match(r'^\d+\.\s+\[', line):
-                # Extract date from the line
-                date_match = re.search(r'(\d{4}-\d{2}-\d{2})', line)
-                date = date_match.group(1) if date_match else "unknown"
-
-                # Next line should be the snippet (indented)
-                if i + 1 < len(lines) and lines[i + 1].startswith('   '):
-                    snippet = lines[i + 1].strip().strip('"')
-                    if len(snippet) > 30:
-                        matches.append({
-                            'content': snippet[:300],
-                            'date': date
-                        })
-                    i += 2
-                    continue
-            i += 1
-
-        # Deduplicate by content similarity
-        seen_prefixes = set()
-        unique = []
-        for m in matches:
-            prefix = m['content'][:50]
-            if prefix not in seen_prefixes:
-                seen_prefixes.add(prefix)
-                unique.append(m)
-
-        return unique[:MAX_CONVERSATIONS]
-
+        if outcome.skipped:
+            why = {"no-index": "the plugin has no index yet",
+                   "paused": "paused for this session after a search that did not finish in time",
+                   "busy": "another prompt of this session is searching now",
+                   "no-session": "this prompt names no session, so its own conversation could not be told "
+                                 "from an earlier one",
+                   "unreadable": "Claude Code's record of the plugin could not be read for certain "
+                                 f"({getattr(outcome.plugin, 'why', '')})",
+                   "elsewhere": "the plugin is installed for another project only"}.get(outcome.skipped)
+            if why:
+                log(f"Episodic search skipped: {why}")
+            return []
+        # It ran: an earlier failure is past.
+        conversation_search.record_hook_ran(
+            _SILL_LOG_DIR, client, command=getattr(outcome.plugin, "cli", None) or "", now=came_back)
+        transcript = payload.get("transcript_path")
+        chosen, dropped = conversation_search.select(
+            outcome.results, limit=MAX_CONVERSATIONS, floor=MIN_CONVERSATION_MATCH,
+            session_ids=own, transcript_path=transcript if isinstance(transcript, str) else "")
+        if outcome.unread:
+            dropped["unread"] = outcome.unread
+        if dropped:
+            log(f"Episodic search left out: {dropped}")
+        return chosen
     except Exception as e:
         # By kind only. The exception's own text can hold the command (a timeout's
         # does), and the command holds the query: the person's message.
         log(f"Episodic search error: {type(e).__name__}")
+        if asking:
+            conversation_search.end_search(_SILL_LOG_DIR, asking.pop(), slow=False)
+        if wanted:
+            # A search was being made, so this is a search that could not run, and is said.
+            conversation_fault = conversation_search.Outcome(fault="error", detail=type(e).__name__)
         return []
+
+
+def conversation_search_note(session_id) -> tuple[str, str]:
+    """(the model's line, the person's line) when the last conversation search could not run.
+
+    A failure is said once a session: the first time leaves a small file beside the
+    log, and while it is there a failure goes to the log alone. The prompt that
+    begins a session's pause says that instead, whatever was said before it: it is
+    the last thing this session hears of conversation search. So a session hears
+    of it twice at most.
+
+    Where nothing can be remembered, the fault is said each time and the lines do
+    not claim otherwise: a session with no id, and a folder that cannot be written
+    (in which case no search is made at all, and that is what is said).
+    """
+    if conversation_fault is None or conversation_search is None:
+        return "", ""
+    try:
+        if conversation_paused:
+            return conversation_search.fault_lines(conversation_fault, LOG_FILE, paused=True)
+        once = None if conversation_fault.fault == "notes" else conversation_search.say_once(
+            _SILL_LOG_DIR, hook_session_path_key(session_id))
+        if once is False:
+            return "", ""
+        return conversation_search.fault_lines(conversation_fault, LOG_FILE, once=bool(once))
+    except Exception as exc:
+        log(f"Conversation search note error: {type(exc).__name__}")
+        return "", ""
+
+
+def _conversation_label(conv: dict) -> str:
+    """`past conversation`, then its date, its match and where the plugin found the exchange."""
+    parts = ["past conversation"]
+    if conv.get("date") and conv["date"] != "unknown":
+        parts.append(str(conv["date"]))
+    if conv.get("match") is not None:
+        parts.append(f"{conv['match']}% match")
+    if conv.get("path"):
+        parts.append(f"lines {conv['start']}-{conv['end']} in {conv['path']}")
+    return ", ".join(parts)
 
 
 def _hint_word(word: str) -> str:
@@ -661,10 +779,11 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
             lines.append(f"  {i}. [{mem['type']}, imp={imp}, id={mid}{stored}{src}] {content}")
 
     if conversations:
-        lines.append("[CONVERSATION HISTORY] Related past discussions:")
+        lines.append("[CONVERSATION HISTORY] The opening of the user's message in earlier "
+                     "exchanges, each with the file and lines the plugin found it in:")
         for i, conv in enumerate(conversations, 1):
             content = conv['content'].replace('\n', ' ')
-            lines.append(f"  {i}. [past conversation] {content}")
+            lines.append(f'  {i}. [{_conversation_label(conv)}] "{content}"')
 
     if lines:
         lines.append("[Consider how these connect to the current conversation.]")
@@ -675,15 +794,19 @@ def format_results(memories: list[dict], conversations: list[dict], *, log_ids: 
 
 def fit_to_cap(memories: list[dict], conversations: list[dict], overhead: int = 0,
                cap: int | None = None) -> tuple[list[dict], list[dict]]:
-    """The leading memories (then conversations) whose printed form fits under the cap.
+    """The leading memories and conversations whose printed form fits under the cap.
 
-    `overhead` includes the time header, pattern check and recall warning. Memories go from the end first: they are in rank order.
+    `overhead` includes the time header, pattern check and recall warning. What goes
+    first is any conversation past the second, from the end: a conversation's line
+    carries a file's whole path, and a setting that asks for many of them must not
+    cost every memory. Then memories, from the end, since they are in rank order.
+    The first two conversations go last.
     """
     cap = CONTEXT_CAP if cap is None else cap
     memories, conversations = list(memories), list(conversations)
     while (memories or conversations) and _units(
             format_results(memories, conversations, log_ids=False)) + overhead > cap:
-        if memories:
+        if memories and len(conversations) <= 2:
             memories.pop()
         else:
             conversations.pop()
@@ -922,6 +1045,12 @@ if _detached_beat or os.environ.get("SILL_HEADLESS_TOOL") or (
         not _interactive and (_headless_entrypoint or _detached_beat)):
     sys.exit(0)
 
+# The episodic-memory plugin sets this on the model session it starts to write a
+# conversation's summary. Nobody is typing there: its prompt gets no header, no
+# recall and no conversation search, and does not advance the clock.
+if os.environ.get("EPISODIC_MEMORY_SUMMARIZER_GUARD") == "1":
+    sys.exit(0)
+
 prompt = input_data.get("prompt", "")
 if not isinstance(prompt, str) or not prompt.strip():
     sys.exit(0)
@@ -1078,12 +1207,15 @@ if not queries.failed:
 conversations = search_episodic_memory(
     typed_body(prompt)[:LONG_MESSAGE_CHARS] if len(prompt) > LONG_MESSAGE_CHARS else prompt)
 log(f"Found {len(conversations)} conversations")
+# A search that is switched on and could not run is said once a session, where the
+# store's own failure line goes.
+conversation_note, conversation_alert = conversation_search_note(_sid)
 
 # Keep what is printed under the harness's cap before anything is counted as shown.
 note, alert = store_note(bool(memories), bool(memories))
 memories, conversations = fit_to_cap(
     memories, conversations,
-    overhead=sum(_units(part) + 2 for part in (_pattern_flag, time_header, note) if part))
+    overhead=sum(_units(part) + 2 for part in (_pattern_flag, time_header, note, conversation_note) if part))
 if note and store_memories and not memories:
     note, alert = store_note(True, False)
 if note:
@@ -1091,10 +1223,11 @@ if note:
     log(" ".join(note.splitlines()) + first)
 
 if memories or conversations or time_header or note:
-    context = "\n\n".join(part for part in (time_header, note, format_results(memories, conversations)) if part)
+    context = "\n\n".join(part for part in (
+        time_header, note, conversation_note, format_results(memories, conversations)) if part)
 
     # Both harnesses receive systemMessage, even when result summaries are quiet.
-    tui_lines = [part for part in (tui_time, alert) if part]
+    tui_lines = [part for part in (tui_time, alert, conversation_alert) if part]
     if (memories or conversations) and not QUIET_TUI:
         tui_lines.append("[sill] Recalled:")
 

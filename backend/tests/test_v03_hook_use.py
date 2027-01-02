@@ -1081,7 +1081,9 @@ def test_a_run_keeps_everything_the_command_printed(tmp_path, monkeypatch):
         "print(json.dumps({'systemMessage': 'ok', 'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',\n"
         "      'additionalContext': '[TIME] now · asked: ' + payload['prompt'] + ' · ' + os.environ.get('SILL_RECALL_NAME_LOOKUPS', 'default')}}))\n"
         "print('a note', file=sys.stderr)\n")
-    env = use.environment_for("codex", {"PATH": os.environ["PATH"]}, "s", tmp_path, tmp_path / "log-1", use.OFF)
+    # A home of its own: a process started with none asks the system for the real one (see conftest.py).
+    base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    env = use.environment_for("codex", base, "s", tmp_path, tmp_path / "log-1", use.OFF)
     command = f"'{sys.executable}' '{program}'"
     run = use.run_hook(command, {"prompt": "What about the rota?"}, env, tmp_path, transcript, tmp_path / "log-1")
     assert run["ok"] and run["exit_code"] == 0 and run["stderr"] == "a note\n"

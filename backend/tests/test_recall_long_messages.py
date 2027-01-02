@@ -991,7 +991,14 @@ def test_a_failed_conversation_search_does_not_write_the_message_into_the_log(pr
     cli = tmp_path / "episodic-memory"
     cli.touch()
     monkeypatch.setenv("SILL_EPISODIC_MEMORY_PATH", str(cli))
+    index = tmp_path / "superpowers" / "conversation-index" / "db.sqlite"   # no search without one
+    index.parent.mkdir(parents=True)
+    index.write_bytes(b"SQLite format 3\x00")
+    monkeypatch.setenv("EPISODIC_MEMORY_CONFIG_DIR", str(tmp_path / "superpowers"))
     hook = prompt_hook.head()
+    # A session for each of the three, as the hook would have it: the first search that is
+    # too slow is the last one its session makes.
+    sessions = iter(("quarry-one", "quarry-two", "quarry-three"))
 
     def timed_out(command, **kwargs):
         raise subprocess.TimeoutExpired(command, kwargs.get("timeout", 30))
@@ -1003,8 +1010,15 @@ def test_a_failed_conversation_search_does_not_write_the_message_into_the_log(pr
         raise OSError(7, f"Argument list too long: {secret}")
 
     for run in (timed_out, failed, crashed):
-        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setattr(hook.conversation_search, "run_stopping_all", run)
+        hook.input_data = {"prompt": secret, "session_id": next(sessions)}
         assert hook.search_episodic_memory(secret + ", and so to the blasting licence.") == []
+        assert hook.conversation_fault is not None      # each is a search that could not run
+        assert "lovely to see you" not in " ".join(
+            hook.conversation_search.fault_lines(hook.conversation_fault, hook.LOG_FILE))
+        # nor into the record the hook leaves for `sill conversations check`
+        record, = prompt_hook.log_dir.glob("conversation-search-hook-*.json")
+        assert "lovely to see you" not in record.read_text() and "blasting" not in record.read_text()
     logged = hook.LOG_FILE.read_text()
     assert logged.count("Episodic search") == 3 and "lovely to see you" not in logged
 

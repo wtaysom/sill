@@ -146,9 +146,28 @@ in double quotation marks. See *Names and quoted phrases* below.
 
 - `SILL_DB_CONTAINER` (default `sill_db`), `SILL_DB_USER` (default
   `sill`), `SILL_DB_NAME` (default `sill`).
-- `SILL_EPISODIC_MEMORY_PATH` — path to the episodic-memory CLI.
-  Unset = degrade gracefully (sill-only recall).
-- `PERSONAL_SUPERPOWERS_DIR` (default `~/.config/superpowers`).
+- `SILL_EPISODIC_MEMORY_PATH` — not needed. Unset, the hook finds the
+  episodic-memory plugin where Claude Code records it
+  (`~/.claude/plugins/installed_plugins.json`), at every run; with no
+  plugin installed it recalls from Sill alone. Set it to the plugin's
+  `cli/episodic-memory` file, or to the plugin's folder, to use a copy
+  somewhere else, or to `off` to switch the conversation search off.
+  Without this setting the hook keeps to Claude Code's record: a plugin
+  installed for one project is used only by a session started in that
+  project's folder, and one that is switched off (`enabledPlugins` in
+  `~/.claude/settings.json`, or in the project's `.claude/settings.json`
+  or `.claude/settings.local.json`, which are read over it) is not
+  searched. If the record or one of those files is there and cannot be
+  read for certain, no search is made. See
+  [Searching your earlier conversations](conversation-search.md).
+- `PERSONAL_SUPERPOWERS_DIR`, `EPISODIC_MEMORY_CONFIG_DIR`,
+  `XDG_CONFIG_HOME` — the plugin's own settings for where it keeps its
+  archive and index (default `~/.config/superpowers`). The plugin reads
+  all three by itself. The hook reads them in the plugin's order, only
+  to see whether there is an index to search, and sets none of them: the
+  plugin's command gets the hook's own environment, with two changes.
+  When `node` was found off the `PATH`, its folder is added at the end
+  of the `PATH`; and `EPISODIC_MEMORY_SUMMARIZER_GUARD` is taken out.
 - `SILL_LOG_DIR` (default `/tmp`) — hook log, plus where the recall
   sidecar (`recall-sidecar-<session>.jsonl` / `-recent.jsonl`,
   consumed by `track-reuse`) and the response-pattern carry-forward
@@ -159,7 +178,18 @@ in double quotation marks. See *Names and quoted phrases* below.
   lookup entries count distinct names and phrases that contributed
   results. They omit the terms themselves, though those words can
   still appear in the keywords or prompt opening. Only the owner can
-  read the log.
+  read the log. The conversation search keeps small files here too.
+  Three kinds are empty and named for a session:
+  `conversation-search-asking-<session>` while a search is being made,
+  `conversation-search-paused-<session>` once a session makes no further
+  search, and `conversation-search-said-<session>` once it has been told
+  of a failure. The hook sweeps away those that are a week old when it
+  writes one of the last two. Two kinds are named for a client:
+  `conversation-search-hook-<client>.json`, the record of a failed
+  search that `sill conversations check` reads, and
+  `conversation-search-ran-<client>.json`, written when a search has run
+  since that failure. None of them holds a message or anything from a
+  conversation.
 - `SILL_DETACHED_BEAT`, `SILL_INTERACTIVE`, `SILL_HEADLESS_TOOL` — the
   headless gate, see below.
 - Ambient, set by Claude Code itself, not by you:
@@ -170,7 +200,9 @@ in double quotation marks. See *Names and quoted phrases* below.
 | Recall setting | Default | Accepted values and effect |
 |---|---:|---|
 | `SILL_RECALL_MAX_MEMORIES` | `5` | Integer from 0 through 50. Zero skips store recall. With a positive limit, quoted phrases can add up to three memories beyond it. |
-| `SILL_RECALL_MAX_CONVERSATIONS` | `2` | Integer from 0 through 50. Zero skips the optional conversation search. |
+| `SILL_RECALL_MAX_CONVERSATIONS` | `2` | Integer from 0 through 50. Zero skips the optional conversation search. Past the second, conversations are dropped before memories when the context would not fit. |
+| `SILL_RECALL_MIN_CONVERSATION_MATCH` | `70` | Integer from 0 through 100. The lowest match, in the plugin's own per cent, at which an earlier conversation is shown; a match at the floor is shown. Zero shows the nearest ones however far off they are, as far as the other rules allow. |
+| `SILL_RECALL_CONVERSATION_SECONDS` | `10` | Integer from 1 through 30. The most seconds the conversation search may take. In the runs behind the default a search took under a second. One that uses the whole allowance is stopped, with what it started that is still in its process group, and is the last that session makes. One that finishes just inside the allowance is not, and can recur. |
 | `SILL_RECALL_MIN_QUERY_LENGTH` | `20` | Integer from 0 through 10,000. Zero removes the minimum length. The topical keyword check still applies. There is no maximum for a typed message; a prompt over 2,000 characters that nobody typed gets the time header alone. |
 | `SILL_RECALL_MIN_SIMILARITY` | `0.25` | Finite number from 0 through 1. Filters actual query cosine similarity in fast recall, independently of its blended score. Zero disables this filter. Hybrid recall uses its own reciprocal rank fusion scores. |
 | `SILL_RECALL_NAME_LOOKUPS` | `6` | Integer from 0 through 6. Maximum number of separate name searches per message. A full name and its surname count as two searches. Set to zero to disable them. |
@@ -181,6 +213,67 @@ in double quotation marks. See *Names and quoted phrases* below.
 Invalid numeric values use the defaults. A failed store recall points to
 `spontaneous-recall.log` under `SILL_LOG_DIR`. The prompt continues and can
 still receive conversation results.
+
+A conversation search that is switched on and cannot run adds one line to
+the summary and one to the model's context, after the store's own failure
+line. That is: the plugin's command is gone, `node` is not found, the
+plugin's index or a folder on the way to it cannot be read, the search
+fails, or what it printed is neither a list of results nor the plugin's
+own "nothing found", whatever status the command ended with. The line
+names `sill conversations check`. The model's line also tells it not to
+open the plugin's own files to find out why: a conversation that holds
+certain strings from them is left out of the plugin's index for good.
+Every such failure goes to the log. A plugin that is not installed, is
+installed for another project only, is switched off in Claude Code, or
+has no index yet (a file with nothing in it is no index) is not a failure
+and adds nothing; neither does a record or settings file of Claude Code's
+that cannot be read for certain, which `sill conversations check` reports.
+
+A failure is said once a session. A search that does not finish in its
+allowance (`SILL_RECALL_CONVERSATION_SECONDS`) is stopped, and the hook
+makes no further search in that session, so a search that does not finish
+holds up one prompt of a session and no more. The prompt that meets it is
+told that conversation search is paused for the session and why, whatever
+was said before; so a session hears of conversation search twice at most.
+A new session tries again, and a pause, like having been told, lasts
+twelve hours at most. A search that was stopped short of its allowance and
+of ten seconds, because the rest of the hook had used the time, is not
+counted as slow and pauses nothing.
+
+To keep to that, the hook writes down that a session is asking before it
+asks, and takes the note away afterwards (see `SILL_LOG_DIR` above). Three
+things follow. Where the folder cannot be written, no conversation search
+is made, and the hook says so at every prompt, because it cannot note
+that it has said so. A prompt with no session id gets no conversation
+search: nothing could remember a pause for it, or tell its own
+conversation from an earlier one; a fault that is plain before any
+search, such as a missing command, is still said, each time. And a search
+whose hook was stopped by its client leaves its note behind: from two
+minutes later the next prompt of that session pauses it and says so.
+
+What is stopped with a search is the plugin's command and whatever is
+still in the process group it leads: when the time is up, and when the
+hook is interrupted or is sent `SIGTERM` or `SIGHUP` while it waits. A
+process a command left running after it had itself ended in time is not
+stopped, and nothing is if the hook is killed outright.
+
+Each failure also replaces a small record beside the log,
+`conversation-search-hook-<client>.json` (one for Claude Code, one for
+Codex): when it happened, which kind of failure, the command, whether
+`node` was found and on what `PATH`, and which Claude Code folder and
+project the hook looked from. It never holds the message, the plugin's
+error text or anything from a conversation. `sill conversations check`
+runs in a terminal, whose `PATH` and settings are not the hook's, so it
+reads this record, field by field, to say what the hook met. A search
+that runs afterwards is noted in a file of its own
+(`conversation-search-ran-<client>.json`) with the time it came back; the
+failure counts as past when that time is later than the failure's, so a
+search that ran before a newer failure cannot hide it. There is one record
+for a client, not for a session: a second session whose search runs marks
+an earlier session's failure as past. The check also counts a failure as
+past when the plugin has since been uninstalled or switched off for the
+project that hook ran in, unless the hook had `SILL_EPISODIC_MEMORY_PATH`
+naming its command.
 
 The hook reads these settings from its process environment. Terminal
 launches of Claude Code or Codex CLI can inherit exported variables.
@@ -566,7 +659,8 @@ of the markup avoids that.
 **Output size.** Claude Code replaces a hook's context over 10,000
 characters with a file path and a 2,000-character preview, and does
 not ask the model to open the file. The hook keeps its context under
-9,500: memories are dropped from the end, then conversations, and a
+9,500: conversations past the second are dropped from the end, then
+memories from the end, then the first two conversations, and a
 pattern check is cut to 3,000. Only what was printed is journalled for
 `track-reuse` and counted as shown.
 

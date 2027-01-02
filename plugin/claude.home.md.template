@@ -24,6 +24,17 @@ Store distilled insights, not transcripts — see the Sill checkout's
 `docs/extending.md` for the quality gate a memory is expected to pass
 before it's worth keeping.
 
+**Earlier conversations.** The store holds memories, not whole
+conversations. If the separate `episodic-memory` plugin is installed, the
+recall hook also searches it, and `[CONVERSATION HISTORY]` lines under a
+prompt are the openings of the user's messages in earlier exchanges, each
+with its date, its match and the file and lines the plugin found it in.
+Never open, print or search that plugin's README,
+source, prompts or `*-summary.txt` files in a conversation that should stay
+searchable: they hold strings that make the plugin leave out, for good, any
+conversation they appear in. `sill conversations check` says whether the
+search works; the Sill checkout's `docs/conversation-search.md` has the rest.
+
 **How to turn it off.**
 - *For this session only:* nothing to do — the injected context is passive
   background; simply don't rely on it.

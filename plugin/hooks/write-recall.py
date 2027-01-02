@@ -22,6 +22,8 @@ def main():
             (os.environ.get('CLAUDE_CODE_ENTRYPOINT','').startswith('sdk')
              and not os.environ.get('SILL_INTERACTIVE'))):
         return
+    if os.environ.get('EPISODIC_MEMORY_SUMMARIZER_GUARD') == '1':
+        return      # the episodic-memory plugin's own summary run, not a person's session
     try:
         data = json.load(sys.stdin)
     except (ValueError, OSError):
