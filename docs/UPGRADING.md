@@ -8,8 +8,9 @@ embedding model your memories were indexed with.
 
 ## Before you start
 
-Close the apps connected to Sill. This release changes the memory server.
-Each app keeps running the old server until you restart it.
+Close the apps connected to Sill. The hook scripts change as soon as you
+update the checkout. Each app keeps running the old memory server until
+you restart it.
 Leave [Sill's four Docker containers](../README.md#what-gets-installed)
 running, including the database and `maintenance_worker`, which does
 routine database cleanup.
@@ -21,9 +22,10 @@ The next two steps apply only if you set these up separately.
 - **ChatGPT tunnel.** If you [connected hosted ChatGPT to Sill](desktop-clients.md#hosted-chatgpt-chat-and-work-via-a-private-tunnel),
   stop the `tunnel-client` process for Sill.
 
-In the checkout you installed from, run `git status`. For `On branch main`,
-run `git pull`. For `HEAD detached at v0.3.0` or `HEAD detached at v0.3.1`,
-run `git fetch --tags` and then `git checkout v0.3.2`.
+In the checkout you installed from, run `git status`. If you see changes
+of your own or a branch other than `main`, stop and look. For `On branch main`,
+run `git pull`. If it says `HEAD detached at` v0.3.0, v0.3.1 or v0.3.2,
+run `git fetch --tags` and then `git checkout v0.3.3`.
 
 ### Find your clients and projects
 
@@ -71,9 +73,9 @@ copies of the relevant files now.
 ./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
 ```
 
-**From v0.3.0 or v0.3.1**, expect `0 pending migrations.` There is no
+**From v0.3.0, v0.3.1 or v0.3.2**, expect `0 pending migrations.` There is no
 database change. If the dry run fails or that line is missing or different,
-[stop here](#if-it-stops). Otherwise, review the proposed [hook changes](#hooks)
+[stop here](#if-it-stops). Otherwise, review any proposed [hook changes](#hooks)
 and run the same command without `--dry-run`.
 
 ```bash
@@ -139,12 +141,19 @@ hooks. It prints how many migrations are pending.
    and prints the `./verify.sh` command that checks the hooks.
 
 The last line names the version, the number of migrations applied and the
-backup file. Restart your clients and any tunnel you closed, repeat the
+backup file. Run the command after `To check the hooks as they are now wired`.
+It keeps `--no-seed` and includes `--hooks-for` if you named a project.
+The fourth check in `./verify.sh` reads the hook files and starts Sill's
+own scripts on test events.
+It also runs `sill conversations check`, using the project you named, if any.
+Items under `TO DO` are steps for you. They do not fail the check.
+
+Restart your clients and any tunnel you closed, repeat the
 [memory check](../README.md#your-first-memory), then resume any schedule.
 
 ## If it stops
 
-**Dry run from v0.3.0 or v0.3.1.** Leave `--dry-run` on. Fix any error
+**Dry run from v0.3.0, v0.3.1 or v0.3.2.** Leave `--dry-run` on. Fix any error
 it reports. If the count is missing or nonzero, check that you're in the
 right checkout. Look for `Read-only preflight for` in the output and
 check that it names your database container (`sill_db` by default).
@@ -164,21 +173,23 @@ the script printed one.
   reported failure and retry.
 - **While closing the database port.** See that section below.
 
-### Returning to v0.3.0 or v0.3.1
+<a id="returning-to-v030-or-v031"></a>
+
+### Returning to v0.3.0, v0.3.1 or v0.3.2
 
 If the upgrade or the [memory check](../README.md#your-first-memory)
 fails, close any clients and tunnel you reopened and keep scheduled
 sessions paused. There is no automatic rollback.
 
 **To go back to the old software**, keep a copy of these steps before
-switching versions. All three releases use the same database schema. If
+switching versions. All four releases use the same database schema. If
 the database is healthy and the upgrade reported zero pending migrations,
 you can keep it and any memories added since the backup.
 
 1. In the same checkout, return to your previous version with
-   `git checkout v0.3.1` or `git checkout v0.3.0`. This switches the hook
-   scripts back. It doesn't reinstall the package or replace the running
-   worker.
+   `git checkout v0.3.2`, `git checkout v0.3.1` or `git checkout v0.3.0`.
+   This switches the hook scripts back. It doesn't reinstall the package
+   or replace the running worker.
 2. Run that tag's `./upgrade.sh --dry-run` with the same `--client`
    options. Leave off `--hooks-for` so the old script leaves your hook
    settings alone. Stop if the dry run fails or doesn't say
@@ -347,8 +358,11 @@ own; see [embedding profiles](EMBEDDING-PROFILES.md).
 
 ## Hooks
 
-The hooks installed by v0.3.0 or v0.3.1 run scripts in this checkout.
-They pick up the new code even if their commands stay the same.
+The hooks installed by v0.3.0, v0.3.1 or v0.3.2 run scripts in this checkout.
+The commands in the hook files are the same as in v0.3.2, so the dry run
+should report `already up to date` for an unedited v0.3.2 project hook file.
+If the file hasn't changed, your approval of those commands in Codex
+still applies.
 
 - **Project hooks.** `--hooks-for` checks both clients' hook files, even
   if you selected just one MCP client. The dry run prints the file path.
@@ -369,7 +383,10 @@ They pick up the new code even if their commands stay the same.
   hooks beside them.
   For other projects, [refresh one at a time](../README.md#hooks-for-claude-code-and-codex).
 - **Home hooks.** `--scope home` is an installer option. The upgrade
-  leaves home hook files alone. If v0.3.0 put Sill hooks in
+  leaves home hook files alone. It also leaves the old `sill notice`
+  example in `~/.claude/CLAUDE.md`.
+  [Update the Sill block by hand](../CHANGELOG.md#your-identity-card-and-home-instructions).
+  If v0.3.0 put Sill hooks in
   `~/.codex/hooks.json` while you used a different `CODEX_HOME`, move the
   Sill entries into `$CODEX_HOME/hooks.json` by hand. Preserve other hooks
   in both files.
