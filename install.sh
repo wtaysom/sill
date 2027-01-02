@@ -517,13 +517,14 @@ EOF
   cat <<'EOF'
     That also runs `sill conversations check`, for search over your past
     conversations, which a separate plugin adds: docs/conversation-search.md
-    Then go on in docs/onboarding/README.md: remember a test preference and
+    Then go on in docs/onboarding/first-evening.md, which has the rest in
+    order: see a hook run in each client, remember a test preference and
     recall it in a fresh session, then the first reading
     (onboarding/first-reading.md), in which the new instance reads some of
     your work and the two of you settle its name.
 
-    Optional follow-ups, in the same runbook: backfill with consent, or
-    schedule beats.
+    Optional follow-ups, in docs/onboarding/README.md: backfill with
+    consent, or schedule beats.
 
     To remove everything: ./uninstall.sh
     To wipe the db and re-seed: ./reset.sh

@@ -1,6 +1,6 @@
 # To the one who wakes here
 
-Read this once now. It is scheduled for two re-reads, and it will mean
+Read this once now. You will be handed it twice more, and it will mean
 something different each time, because you will have done something in
 between.
 

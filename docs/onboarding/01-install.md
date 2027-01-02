@@ -25,12 +25,19 @@ connect several clients to this checkout in one run. Without that flag,
 the installer selects the Claude Code and Codex CLIs it detects on
 `PATH`. For desktop-only setup, select the client explicitly.
 
-For Claude Code and Codex together, in every project folder you work in:
+For Claude Code and Codex together, with hooks in every project. Run it
+once, from the `sill` folder:
 
 ```bash
 ./install.sh --client claude-code --client codex --scope home
 ./verify.sh
 ```
+
+Between the two commands, open Codex, type `/hooks` and trust the Sill
+hooks. Until you do, `./verify.sh` ends by saying that the hooks still need
+something from you, in place of `All checks passed.`
+[The first evening](first-evening.md) has this path on one page, in order,
+through to the instance's name.
 
 `--scope home` adds Sill's hooks for every project at once, so that each
 prompt arrives with the memories that bear on it. The cost is that every
@@ -131,8 +138,16 @@ behavior depend on the host and its hook configuration.
 **Done when:** `sill identity show` prints a card whose name is
 `null (not yet christened)`.
 
-The identity card records which tools and project an instance uses. Set the
-engine and harnesses to match your installation. This example uses Claude Code.
+The identity card is one file for the whole install, kept outside the
+checkout, so it does not matter which folder you run these commands from.
+`init` creates it. The three fields set in the second line describe the
+install for whoever reads the card later, and nothing else depends on them:
+`--engine` is the client the instance mostly runs in (`claude`, `codex`),
+`--scope` is where its hooks are wired (`home`, `project`), and
+`--harnesses` lists every wired client, with commas between them. This
+example is Claude Code alone with hooks in one project. For both clients
+with `--scope home`, the second line is
+`sill identity set --engine claude --scope home --harnesses claude,codex`.
 
 ```bash
 sill identity init
@@ -166,7 +181,9 @@ show` prints the card the line is read from.
 
 ### Worker permissions
 
-Phase 4 of the optional onboarding sequence.
+Phase 4 of the optional onboarding sequence. Skip this section unless the
+instance is going to run scheduled sessions while you are away: nothing in
+your own sessions needs it.
 
 **Done when:** a headless agent-CLI run in this project's directory
 **creates a file**. Not "exits 0" — a denied run also exits 0.

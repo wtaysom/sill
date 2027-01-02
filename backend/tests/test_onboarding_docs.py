@@ -34,6 +34,7 @@ PHASE_DOCS = [
     "docs/onboarding/03-first-beats.md",
     "docs/onboarding/04-seeded-fault-drill.md",
     "docs/onboarding/05-christening.md",
+    "docs/onboarding/first-evening.md",
     "onboarding/charter-prompts.md",
     "onboarding/first-reading.md",
     "onboarding/to-the-one-who-wakes-here.md",

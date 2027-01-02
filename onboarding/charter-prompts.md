@@ -54,17 +54,19 @@ charter — not now, not later, not "for context." A summarized charter loses
 the one sentence someone needs months from now, and the loss is invisible
 after the fact, because what remains still reads like a whole document.
 
-Put it in `charter.md` at the project root, in this shape:
+Put it in `charter.md` in the folder you chose for this instance's papers,
+not in the Sill checkout. Prose under a plain heading is enough. The name
+can wait: the charter is usually written before the name is settled.
 
 ```text
-# Charter for <name>
-2026-08-05T16:27:06Z
+# Charter
 
 <your answers, in prose>
 ```
 
-Stamp it from the shell so the timestamp is the machine's rather than your
-recollection of when you sat down:
+Then stamp it from the shell, so that the timestamp is the machine's rather
+than your recollection of when you sat down. The command adds the time as
+the file's last line:
 
 ```bash
 date -u +%Y-%m-%dT%H:%M:%SZ >> charter.md

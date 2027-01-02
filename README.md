@@ -34,6 +34,11 @@ If you already use Sill, go to [Upgrading](#upgrading).
 
 ## Install
 
+If you use Claude Code and Codex from a terminal,
+[The first evening](docs/onboarding/first-evening.md) is one page that goes
+from here to an instance that has read some of your work and has a name,
+in order. The rest of this section is the reference for every client.
+
 ```bash
 git clone https://github.com/wtaysom/sill.git
 cd sill
@@ -52,12 +57,17 @@ Choose the client with `--client`:
 Repeat the flag to connect more than one. If you leave it out, the
 installer connects the Claude Code and Codex CLIs it finds.
 
-For Claude Code and Codex together, in every project folder you work in:
+For Claude Code and Codex together, with hooks in every project. Run it
+once, from the `sill` folder:
 
 ```bash
 ./install.sh --client claude-code --client codex --scope home
 ./verify.sh
 ```
+
+Between the two commands, open Codex, type `/hooks` and trust the Sill
+hooks. Until you do, `./verify.sh` ends by saying that the hooks still need
+something from you, in place of `All checks passed.`
 
 `--scope home` adds Sill's [hooks](#hooks-for-claude-code-and-codex) for
 every project at once, so that each prompt arrives with the memories that
@@ -88,14 +98,17 @@ settings file each command names are there. It runs nothing that a hook
 file says. It then starts each registered hook script itself, once, on a
 made-up event, with everything the script writes sent to a temporary
 folder, and says whether the script ended cleanly. That does not show that
-a client runs the hook. If Claude Code or Codex is connected and has no
-hooks, or Codex has no approval on record for them yet, the check says what
-to do and the last line says so in place of `All checks passed.` The same
-check ends by running `sill conversations check`, for
-[search over your earlier conversations](docs/conversation-search.md). That
-search is optional and never fails `./verify.sh`: without the plugin that
-does it, one line says so, and with a plugin whose search does not work,
-what is left to do is listed and the last line says so too.
+a client runs the hook. The same check ends by running `sill conversations
+check`, for the optional
+[search over your earlier conversations](docs/conversation-search.md).
+
+Some things are left for you to do and are not failed checks: a connected
+Claude Code or Codex has no hooks, Codex has no approval on record for
+them yet, or the plugin that searches conversations is installed and its
+search does not work. `./verify.sh` then still exits with status 0, lists
+what is left under `TO DO`, and ends with a line that says so in place of
+`All checks passed.` Where that plugin is simply not installed, one line
+says so and nothing is left to do.
 
 Then quit and reopen your client so that it loads the new tools. The
 [client setup guide](docs/desktop-clients.md) covers each client's
@@ -124,8 +137,10 @@ The content and the UUID should match. If the assistant answers without
 using Sill, select the Sill server in that client and ask again. The
 [first-use runbook](docs/onboarding/README.md) has the diagnostics for
 each step, and the steps that follow: a first reading, in which the
-instance reads some of your work and the two of you settle its name; a
-charter; a backfill that copies earlier conversations; and scheduled work.
+instance reads some of your work and offers names for itself; your charter
+for it; the naming; a backfill that copies earlier conversations; and
+scheduled work. [The first evening](docs/onboarding/first-evening.md) puts
+the first of these in order for Claude Code and Codex.
 Searching earlier conversations is a separate, optional step:
 [Searching your earlier conversations](docs/conversation-search.md).
 
@@ -505,8 +520,10 @@ sessions or wait up to five minutes for idle connections to close, then
 retry the call in the same session.
 The second check in `./verify.sh` asks the server to read the store.
 
-The `plugin/` directory holds 15 hooks, 8 rule files for reply patterns and
-the templates for wiring them. It is linked at
+The `plugin/` directory holds 15 hook scripts, 8 rule files for reply
+patterns and the templates for wiring them. The installer wires ten of the
+scripts; [Hooks](docs/hooks.md) describes the other five, which you add by
+hand if you want them. It is linked at
 `~/.claude/plugins/local/sill-plugin`.
 
 ## Reflective beats
@@ -554,6 +571,9 @@ docker compose -f backend/docker-compose.yml logs --tail 60 embeddings
 
 - [Concepts](docs/concepts.md): what is in the database, what a memory
   records, how recall ranks results.
+- [The first evening](docs/onboarding/first-evening.md): one page, in
+  order, for Claude Code and Codex: install, hooks seen running, a memory
+  that crosses clients, and the first reading and the name.
 - [First-use runbook](docs/onboarding/README.md): the memory check above,
   then the first reading and the name, backfill, first beats and
   scheduling.

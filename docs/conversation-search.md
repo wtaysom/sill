@@ -13,11 +13,20 @@ assistant the file and lines each was found in.
 
 ## The short version
 
-1. Read [the one hazard](#before-you-install-one-hazard) first. It takes a
+1. Decide whether you want it. The plugin does not ask first: at its first
+   sync it copies every conversation it finds on this machine into a folder
+   of its own. A project can be kept out only if it is on the plugin's list
+   before the install, and one Codex project cannot be kept out at all:
+   [Leaving a project out](#leaving-a-project-out).
+2. Read [the one hazard](#before-you-install-one-hazard). It takes a
    minute, and it decides where you do the install.
-2. In a terminal, `node --version` should print a version number. If it does
+3. Unless you want the plugin's summaries, switch them off before you
+   install. By the plugin's own documentation they are written at every
+   sync and count against your Claude usage. [Summaries](#summaries) has
+   the entry to add to `~/.claude/settings.json`.
+4. In a terminal, `node --version` should print a version number. If it does
    not, install Node.js first (with Homebrew: `brew install node`).
-3. In a Claude Code session that you will not need to find again, type these
+5. In a Claude Code session that you will not need to find again, type these
    two lines yourself. Then quit Claude Code and start it again.
 
    ```text
@@ -25,18 +34,18 @@ assistant the file and lines each was found in.
    /plugin install episodic-memory@superpowers-marketplace
    ```
 
-4. In a terminal, run `sill conversations check`. It says whether a search
-   works, and under anything that is wrong it gives the step for that cause.
-5. That is all. There is nothing to set in Sill and nothing to set up in
+6. In a terminal, run `sill conversations sync` and then
+   `sill conversations check`. The first copies and indexes what is on
+   disk, without summaries. The second says whether a search works, and
+   under anything that is wrong it gives the step for that cause.
+7. That is all. There is nothing to set in Sill and nothing to set up in
    Codex. From then on, when something you type is close enough to something
    you typed in an earlier conversation, a line or two of the earlier one
    shows under your prompt.
 
-Two things to know on the first day. What you say becomes searchable at the
-plugin's next sync, which by its own account a new Claude Code session
-starts; `sill conversations sync` does one now. And by its own documentation
-the plugin writes summaries at each sync, which count against your Claude
-usage, until it is told not to: see [Summaries](#summaries).
+What you say becomes searchable at the plugin's next sync, which by its own
+account a new Claude Code session starts; `sill conversations sync` does
+one now.
 
 The rest of this page is for looking things up. Each section ends with a
 note in italics that says how its statements were checked;
@@ -50,7 +59,7 @@ note in italics that says how its statements were checked;
   copies transcripts you choose into Sill's own archive, after showing you a
   plan and asking. It does not make anything searchable and it does not feed
   the plugin.
-- **The plugin** asks nothing. When it syncs it copies and indexes the
+- **The plugin** does not ask first. When it syncs it copies and indexes the
   conversations in the places it knows, whichever of them exist: Claude
   Code's (`~/.claude/projects` and `~/.claude/transcripts`), Codex's
   (`~/.codex/sessions`), Cursor's (`~/.cursor/projects`, and older Cursor
@@ -219,14 +228,29 @@ EPISODIC_MEMORY_SKIP_SUMMARIES=1
 `sill conversations sync` always passes that setting itself unless you ask
 for summaries.
 
+The sync that Claude Code starts in the background gets its settings from
+Claude Code. Add the setting to the `env` block of `~/.claude/settings.json`,
+keeping whatever the file already holds, and do it before you install the
+plugin, so that its first sync already has it:
+
+```json
+{
+  "env": {
+    "EPISODIC_MEMORY_SKIP_SUMMARIES": "1"
+  }
+}
+```
+
 *Where this comes from.* Run: a sync with the setting said that it skipped
-the summaries, and searches of what it indexed found their results. Read:
-how many summaries a sync writes, and what pays for them.
-**Not established:** where the setting has to be put so that the plugin's own
-background sync, which Claude Code starts, sees it. The `env` block of
-Claude Code's `~/.claude/settings.json` is the likely place and has not been
-tried; for a sync started by the plugin's own Codex install there is no
-answer yet.
+the summaries, and searches of what it indexed found their results. Run, in
+a live Claude Code 2.1.296 session: a variable set in the `env` block of a
+settings file was in the environment of the hooks Claude Code started, at
+the start of the session and at a prompt. Read: how many summaries a sync
+writes, what pays for them, and that the plugin starts its sync from a hook
+at the start of a session.
+**Not established:** the plugin's own background sync with the setting in
+that block, which was not run; and where the setting goes for a sync
+started by the plugin's own Codex install.
 
 ## Leaving a project out
 
@@ -264,9 +288,9 @@ would be. A list left in the usual place is then not read.
 
 The plugin also reads `CONVERSATION_SEARCH_EXCLUDE_PROJECTS`, with commas
 between the names. When that variable is set for a sync, that sync does not
-read the file at all. So use the file, and do not set the variable: where
-it would have to be set for the sync that Claude Code starts is not
-established, as with the summaries setting above.
+read the file at all. So use the file, and do not set the variable: a sync
+that has the variable and a sync that does not would leave out different
+things.
 
 **When.** Before the first sync, which means before you install. Make the
 folder and the file first (this is the usual place; see above if you have
@@ -473,7 +497,7 @@ check reads that record, field by field, and puts it first, with the step
 for that cause. While the hook's last search is a failed one, the check does
 not tell you that conversation search works, whatever it finds from the
 terminal. The failure counts as past once that client's hook has made a
-search that ran, and once the plugin has been uninstalled or switched off
+search that ran, or once the plugin has been uninstalled or switched off
 for the project that hook ran in.
 
 There is one such record for each client, not for each session. A second

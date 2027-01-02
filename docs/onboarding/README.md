@@ -6,6 +6,12 @@ that `recall` returns the same content and UUID in a fresh session. Try a
 different connected client if you have one. The
 [first-use walkthrough](01-install.md) includes both prompts.
 
+If you use Claude Code and Codex from a terminal and want the whole of a
+first evening on one page, in order, start with
+[The first evening](first-evening.md): it takes you from the install to an
+instance that has read some of your work and has a name, and leaves out
+everything about scheduled sessions.
+
 | Phase | Done when |
 |---|---|
 | 1. Install Sill | `./verify.sh` passes for the local runtime |
@@ -35,7 +41,7 @@ and stop there: the identity card, your earlier conversations if you want
 them kept (the backfill keeps them;
 [searching them](../conversation-search.md) is a separate plugin), and the
 christening, in which the instance reads some of your
-work, the two of you settle a name, and you write its charter. Nothing in
+work, you write its charter, and the two of you settle its name. Nothing in
 these runs while you are away.
 
 **An instance that also works while you are away.** Phases 4, 6, 7 and 9,

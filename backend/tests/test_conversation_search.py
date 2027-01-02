@@ -2684,10 +2684,11 @@ def test_the_page_gives_the_few_steps_a_person_takes_before_anything_else():
     short = section("The short version")
     for step in ("node --version", "/plugin marketplace add obra/superpowers-marketplace",
                  "/plugin install episodic-memory@superpowers-marketplace", "sill conversations check",
-                 "sill conversations sync", "(#before-you-install-one-hazard)", "(#summaries)"):
+                 "sill conversations sync", "(#before-you-install-one-hazard)", "(#summaries)",
+                 "(#leaving-a-project-out)", "does not ask first"):
         assert step in short, step
     assert PAGE.index("\n## ") == PAGE.index("\n## The short version\n")
-    assert len(short.splitlines()) <= 35
+    assert len(short.splitlines()) <= 48
     # The notes on how each statement was checked are explained once, at the end.
     assert "(#how-this-page-was-checked)" in short and PAGE.rstrip().rsplit("\n## ", 1)[1].startswith("How this page was checked\n")
 

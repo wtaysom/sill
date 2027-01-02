@@ -1,7 +1,10 @@
 # The Christening
 
-**Phase 8 of 9.** Everything before this phase produced working software.
-This phase produces somebody's.
+**Phase 8 of 9.** What you have so far is software. In this phase it
+becomes one particular instance: it reads some of your work, you write its
+charter, and the two of you settle its name. If you came here from
+[The first evening](first-evening.md), this is the long form of its step 7,
+and the phases about scheduled sessions are not needed first.
 
 ## This is yours, and you can point it at anything
 
@@ -48,6 +51,9 @@ use most, one that has done nothing else, and say in your own words:
 > Read `onboarding/first-reading.md` in the Sill checkout and do what it
 > asks. You may read the folders I name. Keep your page in the folder I
 > made for you.
+
+Give the paths in full, such as `~/sill/onboarding/first-reading.md`: a
+session started in the papers folder does not know where Sill was cloned.
 
 It will ask what to call you, what it may open, whether there is anything
 in it you do not want kept, and whether anyone else will read what it
