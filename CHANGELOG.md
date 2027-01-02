@@ -3,6 +3,204 @@
 All notable changes to Sill are recorded here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## v0.3.3 — 2027-01-02
+
+### Upgrading from v0.3.2
+
+For a first install, see the [README](README.md#install) and
+[onboarding](docs/onboarding/README.md). If you use Claude Code and Codex
+together, the new guide [The first evening](docs/onboarding/first-evening.md)
+takes you from cloning Sill to naming your instance, the assistant that
+uses this installation of Sill for memory.
+
+You can also upgrade straight from v0.3.0 or v0.3.1. There were no
+database changes in v0.3.1, v0.3.2 or v0.3.3. On hosted Linux, a first
+install and the automatic upgrade rehearsal from v0.3.0 passed with
+real Docker on amd64 and now on arm64.
+No one has tried the upgrade on a Mac with real Docker.
+
+If you use the `episodic-memory` plugin, the upgrade can turn on
+[conversation search](#earlier-conversations-under-a-prompt) in Claude Code
+and Codex. The hook searches all your conversations in the plugin's index,
+so a line from one project can reach the model with a prompt in another.
+
+To keep those lines off, set `SILL_RECALL_MAX_CONVERSATIONS=0` or
+`SILL_EPISODIC_MEMORY_PATH=off` for the hook. Before restarting Claude Code,
+put `"SILL_RECALL_MAX_CONVERSATIONS": "0"` in the `env` block of
+`~/.claude/settings.json` (see [other ways to set hook variables,
+including for Codex](docs/hooks.md#spontaneous-recall)).
+
+Close the apps connected to Sill. Each app keeps its old memory server
+until you restart it. Stop any
+[scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start).
+Leave Sill's containers running.
+
+The commands in the hook files are the same as in v0.3.2, so the dry run
+should report `already up to date` for an unedited v0.3.2 project hook file.
+If the file hasn't changed, your approval of those commands in Codex
+still applies. The scripts those commands run are in the checkout and
+change as soon as you update it.
+
+Run `git status` in the checkout you installed from. If you see changes
+of your own or a branch other than `main`, stop and look. On `main`, run
+`git pull`. If you're on a release tag, run `git fetch --tags` and then
+`git checkout v0.3.3`.
+
+Use your [original options](docs/UPGRADING.md#find-your-clients-and-projects)
+on both runs. Keep one `--client` for each app you connected. Replace
+`/path/to/project` with your project folder. Omit `--hooks-for` if you
+have only home hooks or no hooks.
+
+```bash
+./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
+```
+
+Expect `0 pending migrations.` If the dry run fails or the count is missing
+or different, [stop here](docs/UPGRADING.md#if-it-stops). Otherwise, review
+any proposed [hook changes](docs/UPGRADING.md#hooks) and run the upgrade.
+
+```bash
+./upgrade.sh --client claude-code --client codex --hooks-for /path/to/project
+```
+
+The upgrade saves a private copy of your database in `backups/` before
+reinstalling Sill and replacing the worker. See
+[what to do if the upgrade stops](docs/UPGRADING.md#if-it-stops) and
+[how to go back](docs/UPGRADING.md#returning-to-v030-v031-or-v032).
+
+The upgrade runs `./verify.sh --no-seed --no-hooks`. **Run the `./verify.sh`
+command the upgrade prints** to check your hooks. For the example above,
+that's `./verify.sh --no-seed --hooks-for /path/to/project`.
+
+The fourth check in `./verify.sh`, `Check 4/6: hooks`, reads each client's
+hook files. It starts Sill's own scripts on made-up events without running
+commands from those files. Then it runs `sill conversations check`. With
+`--hooks-for`, it checks conversation search for that project. Follow any
+steps under `TO DO`. They don't count as failures.
+
+The upgrade leaves home hook files from `./install.sh --scope home` alone.
+[Check other projects one at a time](README.md#hooks-for-claude-code-and-codex).
+
+Restart your clients and any tunnel. In Codex, approve only new or changed
+commands under `/hooks`. Repeat the [memory check](README.md#your-first-memory)
+before resuming scheduled sessions.
+
+If you set `SILL_EPISODIC_MEMORY_PATH` and no longer see past conversations,
+run `sill conversations check` and look for `Index`. In v0.3.2 the hook
+told the plugin which folder to use. It now follows the plugin's own
+settings and skips the search if the index file is missing or empty.
+The check shows the path even then.
+
+### Earlier conversations under a prompt
+
+If you have the separate `episodic-memory` plugin enabled in Claude Code,
+Sill now finds it in both Claude Code and Codex. Even if you never set
+anything, you may see up to two lines from earlier conversations under
+a prompt. By default Sill requires a match of at least 70% by the
+plugin's own measure. The lines are the openings of your own messages.
+Sill skips the conversation you're in and never shows the plugin's summaries.
+
+If you set `SILL_EPISODIC_MEMORY_PATH` to the plugin's path, it still works.
+Remove it to let Sill follow Claude Code's settings, including the off switch.
+
+If a search fails, the hook shows a one-line warning once per session.
+If a search hits its time limit (10 seconds by default), the hook stops
+it and announces a pause for that session. Both the warning and the pause
+expire after 12 hours. If Sill can't tell whether the plugin is enabled,
+it skips the search silently. `sill conversations check` explains the
+problem and what to do.
+
+Before installing the plugin, read
+[Searching your earlier conversations](docs/conversation-search.md#before-you-install-one-hazard).
+Opening the plugin's own files in a conversation can keep that whole
+conversation out of the index.
+
+The plugin still writes summaries for itself at each sync unless you
+[turn them off in `~/.claude/settings.json`](docs/conversation-search.md#summaries).
+Its documentation says summarizing Claude Code conversations counts
+against your Claude usage. `sill conversations sync` indexes conversations
+now and skips summaries by default.
+
+### Your identity card and home instructions
+
+`sill identity show` prints your identity card. If the card holds your
+name or your instance's, the assistant's context from the hook now
+starts with an `[IDENTITY]` line at every prompt.
+Your terminal summary omits it. Use `sill identity set --person "your name"`
+to record what to call you.
+
+Your charter is your own statement of what your instance is for.
+If `sill identity show` says the charter path lacks its folder, run
+`sill identity set --charter <full path>` once with the full path to
+your charter. If you use a custom `SILL_STATE_DIR`, start each client
+with the same setting so the hook reads the same card. See
+[How a session learns who it is](docs/identity.md#how-a-session-learns-who-it-is).
+
+The [authorship checks](docs/hooks.md#attribution-check) on memories and
+replies now use the two names on the card in place of two fixed names.
+The memory check labels claims `[instance-attribution]`,
+`[person-attribution]` or `[quoted-person]`. For example, if your name
+on the card is Nessa, “Nessa wrote the ferry timetable” gets
+`[person-attribution]`. The reply check still says `authorship-attribution`.
+
+If you installed with `--scope home`, the upgrade leaves the Sill block
+in `~/.claude/CLAUDE.md` alone. Its `sill notice` example makes `--speaker`
+look optional. The command requires it.
+
+To update the block by hand, select from `<!-- sill:home-scope-ambient -->`
+through the line ending in `that's a hand-edit.` There is no closing
+marker. Replace that selection with all of
+[`plugin/claude.home.md.template`](plugin/claude.home.md.template),
+including its first line. Keep any instructions you added after the block.
+
+### The memory server
+
+In a client without hooks, the server now asks your assistant to look
+in the store before it first works on your own material in a conversation.
+When you settle something a later session will need, the assistant is
+asked to save it in that same turn.
+
+When your assistant asks for an archived memory by ID, the server says
+it's archived and gives the command to read it. `sill show` prints the
+whole memory marked archived, with the date and any recorded reason.
+A tool that needs the full ID now says so if given a short one.
+
+### If you install again
+
+`./install.sh --client claude-code --client codex --scope home` connects
+both clients and adds hooks for every project. If you select only one
+client, only that client gets hooks. The installer now reports the memory
+server and hook files for each client and explains how to approve hooks
+in Codex. `./uninstall.sh` lists what remains for you to remove by hand.
+
+### Known limits
+
+- One live Claude Code session ran all ten hooks as installed, but no one
+  has tried this release in a live Codex session.
+- No one has completed a fresh install of this release on a Mac.
+- On a hosted Intel Mac with Docker in a virtual machine, the services
+  started but one was still unhealthy after 257 seconds and the install stopped.
+- If a first install stops at step 4 with an `unhealthy` service on a slow
+  or busy machine, try waiting a minute and repeating the same command
+  (this retry hasn't been tested).
+- Codex skips new or changed hooks until you approve them under `/hooks`,
+  and only Codex can tell whether a saved approval still matches the command.
+- If you moved the checkout, installing for Claude Code or upgrading with
+  `--force-hooks` can add hooks beside the old ones, which the check asks
+  you to remove by hand.
+- `./verify.sh` can say `All checks passed.` with neither command-line
+  client connected.
+- On an Intel Mac, pipx using uv may still need a Rust compiler.
+- Conversation search keeps just the last failure for each client, so
+  one session's search can make another session's failure look resolved.
+- A search that finishes just inside its time limit can delay every prompt.
+- The hook skips conversation search on prompts with no session ID.
+- Sill still writes the identity card in place, so an interrupted write
+  can leave it incomplete.
+- If a memory is archived during a batch lookup, a short ID shared by
+  several memories can list it as `active` and its full ID in the same
+  batch can say it `is archived`.
+
 ## v0.3.2 — 2027-01-01
 
 ### Upgrading from v0.3.1

@@ -15,7 +15,7 @@ a later reader tell a fact from a plan, and its own conclusions from
 someone else's. [Concepts](docs/concepts.md#a-memory-is-a-speech-act)
 explains the idea.
 
-Version 0.3.2. [Changelog](CHANGELOG.md)
+Version 0.3.3. [Changelog](CHANGELOG.md)
 
 ## What you need
 
@@ -220,31 +220,32 @@ you need it.
 
 ## Upgrading
 
-Close the apps connected to Sill. This release changes the memory server.
-Each app keeps running the old server until you restart it. Stop any
+Close the apps connected to Sill. Both the hook scripts and the memory server
+change. Each app keeps running the old server until you restart it. Stop any
 [scheduled sessions or ChatGPT tunnel](docs/UPGRADING.md#before-you-start)
 you set up. Leave Sill's Docker containers running, including the
 worker that maintains your memories.
 
 In your existing checkout, run `git pull` on `main`. If you're on the
-v0.3.0 or v0.3.1 tag, run `git fetch --tags` and then `git checkout v0.3.2`.
+v0.3.0, v0.3.1 or v0.3.2 tag, run `git fetch --tags` and then
+`git checkout v0.3.3`.
 
 Use your original `--client` and `--hooks-for` options on both commands.
 This example connects both CLIs. `--hooks-for` takes one project.
-The dry run shows what would change in its Claude Code and Codex hook
-files. The upgrade writes each file marked `DRY: would refresh` and
-skips any marked `Leaving … untouched`. Keep only the options you
-used and substitute your project directory.
+Substitute your project directory or omit `--hooks-for` if you have
+only home hooks or no hooks. The dry run shows what would change in the
+project's Claude Code and Codex hook files. The upgrade writes each file
+marked `DRY: would refresh` and skips any marked `Leaving … untouched`.
 
 ```bash
 ./upgrade.sh --dry-run --client claude-code --client codex --hooks-for /path/to/project
 ```
 
-The dry run leaves your installation alone. From v0.3.0 or v0.3.1,
+The dry run leaves your installation alone. From v0.3.0, v0.3.1 or v0.3.2,
 expect `0 pending migrations.` There is no database change. If the dry
 run fails or the count is missing or different,
 [stop and check why](docs/UPGRADING.md#if-it-stops). Otherwise, review
-the proposed [hook changes](#hooks-for-claude-code-and-codex) and run
+any proposed [hook changes](#hooks-for-claude-code-and-codex) and run
 the same command without `--dry-run`.
 
 ```bash
@@ -253,8 +254,15 @@ the same command without `--dry-run`.
 
 Before changing the package, services or data, `upgrade.sh` saves a
 private, compressed SQL copy of your database in `backups/` for data
-recovery. The script then reinstalls Sill, stops and replaces the worker
-and checks the result. Restart your clients and any tunnel, then repeat the
+recovery. See [what to do if the upgrade stops](docs/UPGRADING.md#if-it-stops)
+and [how to go back](docs/UPGRADING.md#returning-to-v030-v031-or-v032).
+The script then reinstalls Sill, stops and replaces the worker and runs
+`./verify.sh --no-seed --no-hooks`.
+
+Run the `./verify.sh` command the upgrade prints to check your hooks and
+conversation search. The fourth check in `./verify.sh` lists any steps
+for you under `TO DO`.
+Restart your clients and any tunnel, then repeat the
 [memory check](#your-first-memory) before resuming scheduled sessions.
 
 If you are coming from v0.1.0, check that Claude Code registers Sill in
@@ -410,7 +418,8 @@ of the project. A file it cannot write, or one marked read-only, is named
 as well, and the rest of the install goes on.
 
 `./verify.sh` reads the home files. For a project, run
-`./verify.sh --hooks-for /path/to/project`. It says which Sill hooks are
+`./verify.sh --hooks-for /path/to/project`. This also checks conversation
+search for that project. It says which Sill hooks are
 registered, whether what each command names is there, and how many Codex
 has no approval on record for. It runs none of the commands in those files.
 It starts Sill's own hook scripts once each, which shows that they start
@@ -418,9 +427,14 @@ and end cleanly under their interpreter, and does not show that a client
 runs them. The installer's last lines give the `./verify.sh` command that
 fits the install you ran.
 
-Existing hooks run the scripts in your checkout, so they pick up v0.3.2
-without a change to their commands. `upgrade.sh` leaves home hook files
-alone. If you installed v0.3.0 with
+The commands in the hook files are the same as in v0.3.2, so the dry run
+should report `already up to date` for an unedited v0.3.2 project hook file.
+If the file hasn't changed, your approval of those commands in Codex
+still applies. The scripts those commands run are in the checkout and
+change as soon as you update it. `upgrade.sh` leaves home hook files
+and the Sill block in `~/.claude/CLAUDE.md` alone.
+See [how to update that block](CHANGELOG.md#your-identity-card-and-home-instructions).
+If you installed v0.3.0 with
 `--scope home` and a different `CODEX_HOME`, move the Sill entries from
 `~/.codex/hooks.json` into `$CODEX_HOME/hooks.json` by hand. Keep any
 other hooks in both files.
