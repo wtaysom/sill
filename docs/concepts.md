@@ -316,7 +316,18 @@ tokens on full content.
 For one memory, call `recall_by_id` with `memory_id`. Both MCP tools
 accept full UUIDs and the short IDs printed in a prompt's recall block.
 Use at least eight hexadecimal digits from the start of the UUID. If
-several unarchived memories match, supply more digits or the full UUID.
+several memories match, archived ones included, the tool lists up to
+four of their full UUIDs and says which are archived: pass the full
+UUID of the one you mean. Neither tool returns an archived memory.
+Given the ID of one, short or full, it says the memory is archived and
+gives its full UUID. To read an archived memory whole, run `sill show`
+with its ID in a terminal: the first line says that it is archived,
+since when, and the reason if one was recorded. From the tools,
+`follow_supersedes` takes the full UUID and shows the first 400
+characters, the archive reason if one was recorded, and possible
+successors. With `recall_batch`, if any ID is refused, nothing is
+returned and each refused ID is named. A full UUID that no memory has
+answers `null` from `recall_by_id` and is left out by `recall_batch`.
 Use the full UUID returned by either tool to change or link a memory.
 Tools such as `forget`, `update_importance` and `connect` require it.
 

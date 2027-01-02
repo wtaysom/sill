@@ -406,10 +406,14 @@ the pieces in reading order.
 The assistant can read the full memory by passing the eight characters
 after `id=` to the MCP tool `recall_by_id`, or several such IDs to
 `recall_batch`. A prefix of at least eight hexadecimal digits must
-identify exactly one unarchived memory. If several match, pass more
-digits or the full UUID. If none match, check the ID. Both tools
-return the full UUID. Tools that change or link memories, including
-`forget`, `update_importance` and `connect`, require the full UUID.
+be the start of exactly one memory's ID, counting archived memories.
+If several match, the tool lists up to four full UUIDs; pass the one
+you mean. If the one memory it names is archived, the tool says so and
+gives the full UUID, and does not return it: `sill show` with that ID,
+in a terminal, prints an archived memory whole. If none match, check
+the ID. Both tools return the full UUID. Tools that change or link
+memories, including `forget`, `update_importance` and `connect`,
+require the full UUID.
 
 Inside the brackets, `stored=2026-12-26` gives the local date Sill
 stored the memory, when available. The original statement may be

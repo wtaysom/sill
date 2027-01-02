@@ -16,10 +16,12 @@ import logging
 import math
 import random
 import re
+import shlex
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any, AsyncIterator, Iterable, Optional
 from uuid import UUID
 
@@ -95,6 +97,15 @@ class Memory:
     production: dict[str, Any] | None = None
     minted_in: dict[str, Any] | None = None
     restates_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class ArchivedMemory:
+    """An archived memory whole, with when it was archived and the reason recorded, if any."""
+    id: UUID
+    content: str
+    archived_at: datetime
+    archive_reason: str | None
 
 
 @dataclass(frozen=True)
@@ -200,6 +211,127 @@ def _cypher_escape(value: str) -> str:
     return value.replace("'", "''")
 
 
+_WHOLE_ID = re.compile(r"[0-9a-fA-F]{32}")
+# Every memory whose id starts with a prefix, in one statement, so that the
+# answer was true of the store at one moment. Inclusive bounds also work for
+# an all-f prefix, and the indexed id column stays bare. Active memories come
+# first. Four ids are enough to word any refusal; a fifth row only says
+# whether there are more. "Archived" is the column the fetches filter on.
+_PREFIX_ROWS_SQL = ("SELECT id, archived_at IS NULL AS active FROM memories WHERE id BETWEEN $1 AND $2 "
+                    "ORDER BY archived_at IS NOT NULL, id LIMIT 5")
+
+
+def archived_advice(env_file: Path | None = None) -> str:
+    """How an archived memory can be read, promising only what a test holds to the code.
+
+    `sill show` is the command-line program: it prints an archived memory
+    whole, under a line that says it is archived, and takes a short id as the
+    fetch tools do. It reads the store that its own shell's settings select,
+    which is not always the store a memory server is connected to. In another
+    store the same id can name an active memory, as it does after one store
+    was copied to make a second: the command then prints that one, with
+    nothing to say it is not the archived one, and asks that store to count
+    a use of it.
+
+    `env_file` is the instance file a server was started with. The command
+    is then given with that file, which selects the server's store whatever
+    the shell's settings say, and what is said of it holds wherever it is
+    run. With no such file there is no command that is sure to read this
+    store, so the bare one is given with the condition it holds on: that it
+    is run with this same store's settings.
+
+    The 400 is follow_supersedes' own cut in schema.sql. It also follows an
+    id written in an archive reason by that id's first eight digits, so a
+    memory that only shares those digits can come back as a successor:
+    "possible".
+    """
+    if env_file is None:
+        show = "`sill show <its id>` prints it whole, marked archived, when it is run with this same store's settings"
+    else:
+        show = f"`sill show <its id> --env-file {shlex.quote(str(env_file))}` prints it whole, marked archived"
+    return (
+        f"To read an archived memory: in a shell, {show}; from "
+        "these tools, follow_supersedes with its full id gives the first 400 characters of it, its archive "
+        "reason if one was recorded, and its possible successors."
+    )
+
+
+# The advice where no instance file is known: the bare command, and when it does what is said of it.
+ARCHIVED_ADVICE = archived_advice()
+
+
+class IdRefused(ValueError):
+    """An id that a tool will not act on, in words for the reader."""
+
+
+class RecallIdRefused(IdRefused):
+    """An id that a reader of one memory will not read: the two MCP fetch tools, and `sill show`.
+
+    `facts` is what is true of this id. When a fetch tool is refusing an id
+    that names archived memories, the refusal ends with `advice`, which is
+    how an archived memory can be read; a batch that refuses several ids
+    gives each id's facts and the advice once.
+
+    The advice is handed in by whoever makes the refusal, and comes from the
+    client that was asked (CognitiveMemory.archived_advice). Nothing about it
+    is kept on this class, where the advice of one memory server would be
+    given by every other server in the same process.
+    """
+
+    def __init__(self, facts: str, *, archived: bool = False, advice: str = ARCHIVED_ADVICE):
+        super().__init__(f"{facts} {advice}" if archived else facts)
+        self.facts = facts
+        self.archived = archived
+
+
+def archived_refusal(memory_id: UUID, advice: str = ARCHIVED_ADVICE) -> RecallIdRefused:
+    """The refusal for a whole id that names an archived memory, ending with the advice of the client asked."""
+    return RecallIdRefused(f"Memory {memory_id} is archived, so the fetch tools do not return it.",
+                           archived=True, advice=advice)
+
+
+def invalid_refusal(value: Any) -> RecallIdRefused:
+    """The refusal for an argument that is neither a whole id nor the start of one."""
+    return RecallIdRefused(f"Invalid memory id {shown_argument(value)}. Pass a full UUID or a unique prefix "
+                           "of at least 8 hexadecimal digits.")
+
+
+def whole_uuid(text: str) -> UUID | None:
+    """A whole id in any of the forms UUID() takes, or None.
+
+    UUID() hands its digits to int(), which also takes a sign, "0x",
+    underscores, space at either end and the digits of other scripts, and so
+    reads some mistyped ids as the ids of other memories. Only 32 ASCII
+    hexadecimal digits pass here.
+    """
+    digits = text.replace("urn:", "").replace("uuid:", "").strip("{}").replace("-", "")
+    return UUID(hex=digits) if _WHOLE_ID.fullmatch(digits) else None
+
+
+def prefix_bounds(text: str) -> tuple[UUID, UUID] | None:
+    """The lowest and the highest id that can start with a prefix, or None if `text` is not a prefix.
+
+    A prefix is 8 to 31 hexadecimal digits. A copied one may include any of
+    the UUID's separators up to the cut, and none anywhere else.
+    """
+    digits = text.replace("-", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{8,31}", digits):
+        return None
+    low = UUID(digits.ljust(32, "0"))
+    if "-" in text and not str(low).startswith(text.lower()):
+        return None
+    return low, UUID(digits.ljust(32, "f"))
+
+
+def shown_argument(value: Any) -> str:
+    """An argument quoted back in a refusal, cut so that a huge one does not come back whole."""
+    try:
+        text = repr(value)
+    except Exception:  # an integer of five thousand digits, a list nested too deep: only a Python caller can pass one
+        text = f"<a {type(value).__name__} that cannot be shown>"
+    return text if len(text) <= 80 else f"{text[:80]}... ({len(text)} characters)"
+
+
 class CognitiveMemory:
     """
     Async client for the cognitive memory database.
@@ -211,6 +343,11 @@ class CognitiveMemory:
 
     def __init__(self, pool: asyncpg.Pool):
         self._pool = pool
+        # How an archived memory in this client's store can be read: what a fetch tool's refusal of one
+        # ends with. A memory server that was started with an instance file puts here, on the client it
+        # holds, the advice that names its file. It is kept with the store it is about, on each client,
+        # so that two servers in one process never give each other's.
+        self.archived_advice = ARCHIVED_ADVICE
 
     @classmethod
     @asynccontextmanager
@@ -355,32 +492,93 @@ class CognitiveMemory:
                 min_count, limit)
             return [(row["speaker"], int(row["count"])) for row in rows]
 
-    async def resolve_recall_id(self, value: str) -> UUID:
-        """Expand a short id for the two MCP fetch tools. Full ids need no lookup."""
-        text = value.strip() if isinstance(value, str) else ""
-        if len(text) >= 32:
-            try:
-                return UUID(text)
-            except ValueError:
-                pass
-        digits = text.replace("-", "")
-        low = UUID(digits.ljust(32, "0")) if re.fullmatch(r"[0-9a-fA-F]{8,31}", digits) else None
-        # A copied prefix may include any of the UUID's separators up to the cut.
-        if low is None or ("-" in text and not str(low).startswith(text.lower())):
-            raise ValueError(f"Invalid memory id {value!r}. Pass a full UUID or a unique prefix "
-                             "of at least 8 hexadecimal digits.")
+    async def resolve_recall_id(self, value: str, *, archived_too: bool = False) -> UUID:
+        """Turn what was passed to one of the two MCP fetch tools, or to `sill show`, into a whole id.
 
-        # Inclusive bounds also work for an all-f prefix. Keep the indexed
-        # UUID column bare and stop as soon as ambiguity is established.
-        rows = await self._pool.fetch(
-            "SELECT id FROM memories WHERE id BETWEEN $1 AND $2 AND archived_at IS NULL LIMIT 2",
-            low, UUID(digits.ljust(32, "f")),
-        )
+        A whole id is returned as it is, without a lookup. A prefix of eight
+        or more hexadecimal digits, which is what a recall block prints, has
+        to be the start of exactly one memory's id, counting archived
+        memories: a prefix that an active and an archived memory share must
+        not quietly mean the active one, and a prefix whose one memory is
+        archived names a memory that exists. Every other case raises
+        RecallIdRefused in words that say which case it is, with the whole
+        ids in question.
+
+        `archived_too` is for a reader that prints an archived memory, which
+        is `sill show`: the one memory a prefix names is then returned
+        whether or not it is archived, and a refusal says nothing of what
+        the fetch tools do.
+        """
+        text = value.strip() if isinstance(value, str) else ""
+        whole = whole_uuid(text)
+        if whole is not None:
+            return whole
+        bounds = prefix_bounds(text)
+        if bounds is None:
+            raise invalid_refusal(value)
+
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(_PREFIX_ROWS_SQL, *bounds)
+        if len(rows) == 1 and (rows[0]["active"] or archived_too):
+            return rows[0]["id"]
         if not rows:
-            raise ValueError(f"No memory matches prefix {text}. Check the id or pass the full UUID.")
-        if len(rows) > 1:
-            raise ValueError(f"More than one memory matches prefix {text}. Pass a longer prefix or the full UUID.")
-        return rows[0]["id"]
+            raise RecallIdRefused(
+                f"No memory, active or archived, has an id that starts with {text}. Check the id: an "
+                "eight-character id in a file can also be a goal's or a git commit's.")
+        if len(rows) == 1:
+            raise RecallIdRefused(
+                f"Prefix {text} names one memory, {rows[0]['id']}, and it is archived, so the fetch tools "
+                "do not return it.", archived=True, advice=self.archived_advice)
+        listed = ", ".join(f"{row['id']} ({'active' if row['active'] else 'archived'})" for row in rows[:4])
+        shared = (f"Prefix {text} is shared by more than one memory: {listed}{' and more' if len(rows) > 4 else ''}. "
+                  "They are different memories whose ids happen to start alike. Pass the full id of the one you mean")
+        if archived_too:
+            raise RecallIdRefused(f"{shared}.")
+        raise RecallIdRefused(f"{shared}; only an active one can be fetched.",
+                              archived=any(not row["active"] for row in rows[:4]), advice=self.archived_advice)
+
+    async def archived_among(self, memory_ids: list[UUID]) -> set[UUID]:
+        """Which of these whole ids name archived memories. One statement.
+
+        The two fetches return only memories that are not archived, and their
+        silence about an archived one (null, or a shorter list) reads as
+        "there is no such memory".
+
+        This is for naming archived memories in a refusal that is already
+        certain. It is not asked before a fetch: the answer could be out of
+        date by the time the fetch ran. recall_batch_unless_archived answers
+        for the fetch, in the statement that fetches.
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id FROM memories WHERE id = ANY($1::uuid[]) AND archived_at IS NOT NULL",
+                list(memory_ids),
+            )
+        return {row["id"] for row in rows}
+
+    async def memory_state(self, memory_id: UUID) -> str | None:
+        """"active" or "archived", or None when no memory has this id. One statement."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT archived_at IS NULL AS active FROM memories WHERE id = $1", memory_id)
+        return None if row is None else ("active" if row["active"] else "archived")
+
+    async def archived_memory(self, memory_id: UUID) -> ArchivedMemory | None:
+        """An archived memory whole, or None when no archived memory has this id. One statement.
+
+        `sill show` prints an archived memory from this. The fetches return
+        only memories that are not archived and stay the way to read those:
+        this returns no active memory, and it counts nothing as a use.
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT content, archived_at, archive_reason FROM memories "
+                "WHERE id = $1 AND archived_at IS NOT NULL",
+                memory_id,
+            )
+        if row is None:
+            return None
+        return ArchivedMemory(id=memory_id, content=row["content"], archived_at=row["archived_at"],
+                              archive_reason=row["archive_reason"])
 
     async def recall_by_id(self, memory_id: UUID) -> Memory | None:
         async with self._pool.acquire() as conn:
@@ -525,6 +723,51 @@ class CognitiveMemory:
                 )
                 for row in rows
             ]
+
+    async def recall_batch_unless_archived(self, memory_ids: list[UUID]) -> tuple[list[Memory], set[UUID]]:
+        """What the recall_batch tool returns: every one of these memories, or none and which are archived.
+
+        One statement reads each id whatever its state, so that which memories
+        are archived and which rows come back are both true of the store at
+        one moment. Asked in two statements, a memory archived between them
+        was left out of the answer without a word, while the others were
+        returned and counted as used.
+
+        If any of the memories is archived, the set says which, nothing is
+        returned and no use is counted. If none is, the set is empty and the
+        rows are recall_batch's own, built and counted as it builds and counts
+        them: each memory once, in the order the store gives them, and an id
+        no memory has left out.
+        """
+        if not memory_ids:
+            return [], set()
+
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT
+                    m.id,
+                    m.type,
+                    m.content,
+                    m.importance,
+                    m.trust_level,
+                    m.source_attribution,
+                    m.created_at, m.force, m.speaker, m.production, m.minted_in, m.restates_id,
+                    em.emotional_valence,
+                    m.archived_at
+                FROM memories m
+                LEFT JOIN episodic_memories em ON m.id = em.memory_id
+                WHERE m.id = ANY($1)
+                """,
+                memory_ids,
+            )
+            # "Archived" is the column recall_batch filters on.
+            archived = {row["id"] for row in rows if row["archived_at"] is not None}
+            if archived:
+                return [], archived
+            await self._record_access(conn, [row["id"] for row in rows], used=True)
+            # From these columns _row_to_memory builds what recall_batch builds: a test holds the two equal.
+            return [self._row_to_memory(row) for row in rows], archived
 
     async def recall_recent(
         self,
@@ -1010,7 +1253,8 @@ class CognitiveMemory:
                     "type": row["memory_type"],
                     "created_at": str(row["created_at"]),
                     "archived_at": str(row["archived_at"]) if row["archived_at"] else None,
-                    "importance": float(row["importance"]),
+                    # The column takes a null, and one row without an importance must not cost the whole walk.
+                    "importance": float(row["importance"]) if row["importance"] is not None else None,
                     "content": row["content"],
                     "archive_reason": row["archive_reason"],
                     "successor_id": str(row["successor_id"]) if row["successor_id"] else None,

@@ -300,7 +300,8 @@ def check_short_ids(probe, runs, by_prefix):
     batch = json.loads(both)
     require(isinstance(batch, list) and sorted(map(identity, batch)) == sorted(expected),
             f"recall_batch did not return both original memories for {ids}")
-    require(error == f"Error: No memory matches prefix {absent}. Check the id or pass the full UUID.",
+    require(error == (f"Error: No memory, active or archived, has an id that starts with {absent}. Check the id: "
+                      "an eight-character id in a file can also be a goal's or a git commit's."),
             f"recall_by_id did not explain the missing prefix {absent}: {error}")
     return dict(run=run["name"], ids=ids, missing_prefix_error=error)
 

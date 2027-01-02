@@ -169,7 +169,8 @@ def test_short_ids_come_from_one_printed_block_and_fetch_the_right_full_memories
         assert absent["tool"] == "recall_by_id" and absent["expect_error"]
         prefix = absent["args"]["memory_id"]
         assert len(prefix) == 8 and prefix not in store
-        error = f"Error: No memory matches prefix {prefix}. Check the id or pass the full UUID."
+        error = (f"Error: No memory, active or archived, has an id that starts with {prefix}. Check the id: "
+                 "an eight-character id in a file can also be a goal's or a git commit's.")
         wrong = dict(first, id="11111111-0000-4000-8000-000000000009")
         changed = dict(first, content="The tower key …")
         single = {"no-row": None, "wrong-id": wrong, "changed": changed}.get(fault, first)
