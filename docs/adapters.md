@@ -215,7 +215,7 @@ to confirm, not a given.
 | Events available | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`, `PreCompact` (the ones some hook in this repo targets — `PostToolUse` includes write recall in the default template; `PreCompact` remains opt-in; see `docs/hooks.md`) | superset — adds `PostCompact`, `PermissionRequest`, `SubagentStart`, `SubagentStop`; wire is Claude-compatible at the top level | n/a — no hook in this repo currently targets a Codex-only event |
 | Harness self-identification | no positive marker found | `turn_id` present on every event | `detect` |
 | MCP server registration | `~/.claude.json` (user scope, `mcpServers.sill`) | `${CODEX_HOME:-$HOME/.codex}/config.toml` (user scope, `[mcp_servers.sill]`) | `sill connect`, also used by the installer and upgrader |
-| Hook wiring | `<project>/.claude/settings.local.json` (merges idempotently on every `--hooks-for` re-run); also `~/.claude/settings.json` under `--scope home` | `<project>/.codex/hooks.json` under `install.sh` (written once; **skipped** if it already exists, by design — first wiring only); also `~/.codex/hooks.json` under `--scope home`. Re-rendering an existing file is `upgrade.sh --hooks-for`'s job, not `install.sh`'s — it previews changes to Sill commands, preserves unrelated hooks, and requires `--force-hooks` to replace an edited Sill command | `install.sh` step 9, from `plugin/codex.hooks.json.template`; `upgrade.sh --hooks-for` for re-rendering |
+| Hook wiring | `<project>/.claude/settings.local.json` (merges idempotently on every `--hooks-for` re-run); also `~/.claude/settings.json` under `--scope home` | `<project>/.codex/hooks.json` under `install.sh` (first wiring only: Sill's hooks are added to a file that holds none of them, and a file that holds Sill's earlier hooks is **left as it is**, by design); also `~/.codex/hooks.json` under `--scope home`. Re-rendering an existing file is `upgrade.sh --hooks-for`'s job, not `install.sh`'s — it previews changes to Sill commands, preserves unrelated hooks, and requires `--force-hooks` to replace an edited Sill command | `install.sh` step 9, from `plugin/codex.hooks.json.template`; `upgrade.sh --hooks-for` for re-rendering |
 | Hook command trust | none — commands run as configured | **SHA-256-pinned** per command in `config.toml`'s `[hooks.state]` — see the warning below | n/a — operational, not code |
 
 To register a specific instance directly, run `sill connect claude-code`
@@ -295,7 +295,12 @@ and in every payload's `hookEventName`. Edit a hook's command string —
 even just re-rendering `.codex/hooks.json` with a new plugin path — and
 Codex silently invalidates its trust in that command; the operator has
 to re-approve it before it fires again. There is no way to pre-seed this
-trust from a template. Practical consequence: don't casually rewrite
+trust from a template. A first install is the same case: every Sill hook
+starts untrusted and is skipped until it is trusted in `/hooks`, and a
+project's hooks are not loaded at all until the project is trusted. The
+installer says so when it writes a Codex file, and `./verify.sh` counts
+the Sill hooks that have no `trusted_hash` yet (it reads `config.toml`
+and never writes it). Practical consequence: don't casually rewrite
 `.codex/hooks.json` commands expecting the existing install to keep
 working unattended — check whether Codex is prompting for re-approval
 after any such change.

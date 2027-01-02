@@ -1,14 +1,32 @@
 #!/usr/bin/env bash
 # verify.sh — six smoke checks for an installed Sill.
 #
-# Exits 0 only if all six checks pass. Designed to be safe to re-run.
+# Exits 0 only if no check fails. Designed to be safe to re-run.
+#
+# Usage: verify.sh [--no-seed] [--hooks-for PROJECT]... [--no-hooks]
 #
 # Checks:
 #   1. Database, embeddings and RabbitMQ healthy; maintenance worker running.
 #   2. sill-mcp reads the store over MCP stdio. With --runtime-only,
 #      check the server version at initialization and skip the read.
 #   3. At least 22 active memories (skip with --no-seed).
-#   4. plugin/hooks/response-patterns.py exits 0 on a canned Stop event.
+#   4. Hooks. plugin/hooks/response-patterns.py exits 0 on a canned Stop
+#      event under the Sill interpreter. Then the hook files of Claude Code
+#      and Codex are read: ~/.claude/settings.json and $CODEX_HOME/hooks.json
+#      (or ~/.codex/hooks.json), and those of each project named with
+#      --hooks-for. The check says which of Sill's hooks are registered and
+#      under which event, whether the interpreter, script and settings file
+#      each command names exist, and, for Codex, how many have no trust
+#      record yet. It runs nothing that a hook file says. It starts each
+#      registered hook script of this checkout itself, once, on a made-up
+#      event, with everything the script writes sent to a temporary folder,
+#      and says whether it ended cleanly. That is not proof that a client
+#      runs the hook. A registered hook whose script cannot start, or whose
+#      command names something that is not there, fails the check. Hooks
+#      that a connected client does not have, or that Codex has no approval
+#      on record for, do not: the check says what is left to do, and the
+#      last line says so too instead of "All checks passed." Skip this part
+#      with --no-hooks.
 #   5. Report the schema checked during readiness.
 #   6. adapter conformance: the four-slot contract (docs/adapters.md) holds
 #      on both harnesses' fixture shapes.
@@ -22,11 +40,18 @@ sill_require_python >/dev/null || exit 1
 
 NO_SEED=0
 RUNTIME_ONLY=0
+NO_HOOKS=0
+HOOK_PROJECTS=()
 while (( $# )); do
   case "$1" in
     --no-seed) NO_SEED=1; shift ;;
     --runtime-only) RUNTIME_ONLY=1; shift ;;
-    --help|-h) printf 'Usage: verify.sh [--no-seed]\n'; exit 0 ;;
+    --no-hooks) NO_HOOKS=1; shift ;;
+    --hooks-for)
+      [[ $# -ge 2 ]] || { printf 'verify.sh: --hooks-for requires a project folder\n' >&2; exit 2; }
+      [[ -d "$2" ]] || { printf 'verify.sh: --hooks-for %s: no such folder\n' "$2" >&2; exit 2; }
+      HOOK_PROJECTS[${#HOOK_PROJECTS[@]}]="$2"; shift 2 ;;
+    --help|-h) printf 'Usage: verify.sh [--no-seed] [--hooks-for PROJECT]... [--no-hooks]\n'; exit 0 ;;
     *) printf 'verify.sh: unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -239,14 +264,50 @@ else
 fi
 
 # --- check 4 -------------------------------------------------------------------
-say "Check 4/6: response-patterns hook parses a canned Stop event"
-# The hook reads last_assistant_message (Codex Stop shape) and exits 0 when
-# the text contains no flagged patterns. We expect 0 here.
+say "Check 4/6: hooks"
+# First the hook script in this checkout, under the interpreter the installer
+# writes into every hook command. The hook reads last_assistant_message (Codex
+# Stop shape) and exits 0 when the text contains no flagged patterns.
+HOOK_PY="$(sill_python)"
 canned='{"hook_event_name":"Stop","last_assistant_message":"Verify smoke check: a plain sentence with no flagged patterns."}'
-if printf '%s' "$canned" | python3 "$SILL_DIR/plugin/hooks/response-patterns.py" >/dev/null 2>&1; then
-  pass "response-patterns.py exit 0 on canned Stop event"
+# In a folder made for this and an environment of its own, as scripts/check_hooks.py
+# starts the hooks: the script appends to its log on every run, and that log is the
+# one the person's own sessions write, in SILL_LOG_DIR or /tmp.
+hook_scratch="$(mktemp -d "${TMPDIR:-/tmp}/sill-verify-hook-XXXXXXXX")"
+hook_ok=0
+if printf '%s' "$canned" | env -i PATH="$PATH" HOME="$hook_scratch" TMPDIR="$hook_scratch" SILL_LOG_DIR="$hook_scratch" \
+     SILL_HEADLESS_TOOL=1 SILL_INSIGHT_DETECT=0 PYTHONDONTWRITEBYTECODE=1 \
+     "$HOOK_PY" "$SILL_DIR/plugin/hooks/response-patterns.py" >/dev/null 2>&1; then
+  hook_ok=1
+fi
+rm -rf -- "$hook_scratch"
+if (( hook_ok )); then
+  pass "response-patterns.py exit 0 on canned Stop event, under $HOOK_PY"
 else
-  fail "response-patterns.py rejected a canned Stop event"
+  fail "response-patterns.py rejected a canned Stop event under $HOOK_PY"
+fi
+# Then the clients' hook files. scripts/check_hooks.py reads them, starts the
+# registered hook scripts of this checkout under that same interpreter, and
+# prints a line for each hook file. It ends 0 (sound), 3 (something is left
+# for the person to do) or 4 (a registered hook cannot run); anything else
+# means the check itself stopped, and says nothing about the hooks.
+HOOKS_TO_DO=0
+if (( NO_HOOKS )); then
+  note "--no-hooks: the hooks wired into Claude Code and Codex were not checked"
+else
+  hook_flags=()
+  for project in ${HOOK_PROJECTS[@]+"${HOOK_PROJECTS[@]}"}; do
+    hook_flags[${#hook_flags[@]}]=--hooks-for; hook_flags[${#hook_flags[@]}]="$project"
+  done
+  if (( NO_SEED )); then hook_flags[${#hook_flags[@]}]=--no-seed; fi
+  hook_status=0
+  "$HOOK_PY" "$SILL_DIR/scripts/check_hooks.py" --checkout "$SILL_DIR" --interpreter "$HOOK_PY" check ${hook_flags[@]+"${hook_flags[@]}"} || hook_status=$?
+  case "$hook_status" in
+    0) ;;
+    3) HOOKS_TO_DO=1 ;;
+    4) fail "a Sill hook registered with a client cannot run. The lines above name it and say what is wrong." ;;
+    *) fail "the hook check stopped before it finished (status $hook_status), so the hooks were not checked. The lines above say what it met." ;;
+  esac
 fi
 
 # --- check 5 -------------------------------------------------------------------
@@ -307,4 +368,8 @@ PY
   fi
 fi
 
-printf '\nAll checks passed.\n'
+if (( HOOKS_TO_DO )); then
+  printf '\nNothing failed, and the hooks still need something from you: see TO DO under check 4.\n'
+else
+  printf '\nAll checks passed.\n'
+fi

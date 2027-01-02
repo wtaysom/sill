@@ -29,14 +29,20 @@ grep -rl permissionDecision plugin/hooks/
 #    plugin/hooks/tool-type-witness.py
 ```
 
-Disabling any hook is a matter of removing or commenting out one entry
-in `~/.claude/settings.local.json` (or `<project>/.codex/hooks.json`
-for Codex).
+Disabling any hook is a matter of removing one entry from the file the
+installer wrote it into: `~/.claude/settings.json` and
+`~/.codex/hooks.json` (`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set)
+after `--scope home`, or
+`<project>/.claude/settings.local.json` and `<project>/.codex/hooks.json`
+after `--hooks-for <project>`. Remove the entry; do not comment it out.
+These files are strict JSON, and the installer leaves alone a file it
+cannot read.
 
 The default wiring is in `plugin/codex.hooks.json.template`. The
 installer copies it (with `{{SILL_PLUGIN_DIR}}` substituted) to both
 Codex and Claude Code config locations when you run
-`./install.sh --hooks-for <project>`. Five hooks —
+`./install.sh --hooks-for <project>` or `./install.sh --scope home`, for
+the clients selected with `--client`. Five hooks —
 `track-verification`, `check-agreement`, `check-corrections`,
 `precompact-snapshot`, `goodnight-checkpoint` — are **not** in that
 default template; each section below says so and gives what to wire
@@ -583,7 +589,7 @@ unless `SILL_INTERACTIVE=1` overrides it back on (for a front-end that
 drives `--print` on behalf of a real person). `SILL_HEADLESS_TOOL=1`
 is the opposite override, an explicit "be quiet" that always wins.
 
-**How to disable:** delete or comment out the `UserPromptSubmit`
+**How to disable:** delete the `UserPromptSubmit`
 entry that calls `spontaneous-recall.py`. The other hooks will continue
 to work; you just won't get pre-prompt context or the `[TIME]` header.
 
@@ -1349,19 +1355,24 @@ full pattern.
 ## Adding hooks to a project
 
 When you ran `./install.sh --scope project --hooks-for /path/to/project`
-(`--scope project` is the default), the installer wrote two files:
+(`--scope project` is the default), the installer wrote one file for each
+client it was run for:
 
 - `/path/to/project/.codex/hooks.json` — full Codex hook config,
-  rendered from `plugin/codex.hooks.json.template`, but **only if
-  that file didn't already exist.** If it existed, install.sh left it
-  untouched and printed a note to that effect. Re-running
-  `install.sh --hooks-for` later (e.g. after upgrading to a Sill
-  version with new hooks) will **not** pick up anything new on the
-  Codex side — `install.sh` deliberately only does first wiring. Use
+  rendered from `plugin/codex.hooks.json.template`. If the file already
+  exists and holds none of Sill's hooks, install.sh adds them and keeps
+  everything else in it as it is. If it holds Sill hooks from an earlier
+  install that differ, install.sh leaves it untouched and says so, at
+  the step and again in its closing lines: Codex asks for a changed
+  hook to be trusted again, so `install.sh` deliberately only does
+  first wiring. Use
   `./upgrade.sh --hooks-for /path/to/project --hooks-only` instead: it
   diffs the existing file against the current template and, if they
   differ, prints the diff and asks for `--force-hooks` before
   overwriting anything. See the Upgrading section in `README.md`.
+  This file is not written when Codex's home file already holds all of
+  Sill's hooks: with both, Codex lists every hook twice. It is never
+  written through a link that leads out of the project.
 - `/path/to/project/.claude/settings.local.json` — merged into any
   existing `hooks` block, idempotently: existing entries are
   preserved and Sill's own are deduplicated by comparing each entry's
@@ -1375,7 +1386,21 @@ hooks go into `~/.claude/settings.json` and `~/.codex/hooks.json`
 reads) instead of a per-project file, plus an ambient instructions file at
 `~/.claude/CLAUDE.md`, so every session in every directory carries the
 Sill background instead of just wired projects. See `README.md`'s
-"Install scope" section for the tradeoff.
+"Hooks for Claude Code and Codex" section for the tradeoff. The two
+options are not combined: `install.sh` stops when given both.
+
+Either way the files are written only for the clients the install
+selected (`--client claude-code`, `--client codex`, or the CLIs found on
+`PATH`), and `./verify.sh` reads them back: which Sill hooks are
+registered and under which event, whether each command's interpreter,
+script and settings file exist, and how many Codex has no approval on
+record for. It runs nothing that a hook file says. It starts each
+registered hook script of this checkout itself, once, on a made-up event
+and in an environment of its own, so that nothing a hook writes reaches
+your log folder or the store; that shows the script ends cleanly, and
+not that a client runs the hook. It always reads the home files. It reads
+a project's files only when the project is named:
+`./verify.sh --hooks-for <project>`.
 
 Some hooks (`track-verification`, `check-agreement`,
 `check-corrections`, `precompact-snapshot`, `goodnight-checkpoint`)

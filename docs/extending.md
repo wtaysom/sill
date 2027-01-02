@@ -104,18 +104,28 @@ directions:
 
 - **`--scope project`** (default): hooks go into one project's
   `.claude/settings.local.json` and `.codex/hooks.json`. Narrower blast
-  radius, no cross-project mixing — but every new project needs its own
-  `--hooks-for` run, and only wired projects get recall/guards.
+  radius: only wired projects get recall on their prompts and the guards —
+  but every new project needs its own `--hooks-for` run.
 - **`--scope home`**: hooks go into `~/.claude/settings.json` and
   `~/.codex/hooks.json`, plus an ambient instructions file
   (`~/.claude/CLAUDE.md`, from `plugin/claude.home.md.template`) so every
   session in every directory carries the Sill background. In exchange:
-  every prompt in every project pays the recall hook's latency, and any
-  project's work can reach the one store.
+  every prompt in every project pays the recall hook's latency.
 
-`--scope home` and `--hooks-for <path>` are additive, not exclusive — you
-can register home-scope hooks and also give one project its own
-project-scoped entries in the same run.
+The scope decides where the hooks run and nothing else. The memory tools
+are cross-project under either: `sill connect` registers the Sill server
+with each client as a whole, so that client's sessions in any project can
+read and write the one store, and the server's instructions ask the
+assistant to do so. Project scope does not keep one project's memories out
+of another project's sessions.
+
+Use one or the other. `install.sh` stops when given both `--scope home`
+and `--hooks-for <path>`: Claude Code runs a handler that two files
+register once, but Codex lists every hook from both files and can run
+each twice. For the same reason a `--hooks-for` run leaves out the
+project's `.codex/hooks.json` when Codex's home file already holds all of
+Sill's hooks. Either way hooks are written only for the clients the run selected
+with `--client` (or found on `PATH`).
 
 **Avoiding matcher conflicts.** Sill's `PreToolUse` matchers
 target memory-storage tools and (for state-language-check)
@@ -251,7 +261,7 @@ fixes, the four-slot contract in `docs/adapters.md`) introduces **no new
 env vars** — harness detection is automatic (`_harness.detect()`, keyed on
 Codex's `turn_id`; see `docs/adapters.md`'s normalization vocabulary), not
 configured. The one new flag from that work, `--scope home|project`, is a
-CLI flag to `install.sh`/`upgrade.sh`, not an environment variable — see
+CLI flag to `install.sh`, not an environment variable — see
 "Install scope" above. Confirm every `SILL_*` name actually read via
 `os.environ`/`os.getenv` in this codebase yourself:
 

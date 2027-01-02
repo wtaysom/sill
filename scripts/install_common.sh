@@ -149,11 +149,24 @@ sill_python() {
   fi
 }
 
+# Both installs below ask pip for ready-built packages first. Left to itself
+# pip takes the newest release of each dependency even when that release has
+# no built file for this machine, and then tries to compile it. `cryptography`
+# (needed through the MCP SDK) has published Mac files for Apple silicon only
+# since its release 49: on an Intel Mac the newest one has to be built from
+# source, which needs a Rust compiler that is rarely there. Asked to prefer
+# built files, pip takes the newest release that has one.
+#
+# pipx is told through pip's environment variable and not through --pip-args.
+# Since 1.12 pipx builds a new environment with uv when it finds uv, and hands
+# uv its --pip-args as they are. `uv pip install` refuses --prefer-binary, so
+# that flag would stop the install here. pip reads PIP_PREFER_BINARY from the
+# environment pipx runs it in. uv has no such preference and ignores it.
 sill_install_backend() {
   local dir venv="$HOME/.local/share/sill-venv" localbin="$HOME/.local/bin" name
   if command -v pipx >/dev/null 2>&1; then
     sill_pipx_python
-    sill_run pipx install --force -e "$SILL_BACKEND" || return 1
+    sill_run env PIP_PREFER_BINARY=1 pipx install --force -e "$SILL_BACKEND" || return 1
     if (( ! ${DRY_RUN:-0} )); then
       # Do not accept a stale fallback venv if pipx did not expose this install.
       dir="$(sill_pipx_venvs)" || return 1
@@ -174,7 +187,7 @@ sill_install_backend() {
   else
     sill_run python3 -m venv "$venv" || return 1
   fi
-  sill_run "$venv/bin/python" -m pip install -e "$SILL_BACKEND" || return 1
+  sill_run "$venv/bin/python" -m pip install --prefer-binary -e "$SILL_BACKEND" || return 1
   if (( ! ${DRY_RUN:-0} )); then
     sill_check_installed_python "$venv/bin/python" || return 1
   fi

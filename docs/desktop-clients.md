@@ -9,6 +9,23 @@ can be made. Restart the client and allow the specific Sill calls when asked.
 A client's `connected` mark shows that the server started, and a memory
 tool call or `./verify.sh` shows whether the store answers.
 
+`sill connect` registers the memory server and nothing else. It adds no
+hooks. Hooks for Claude Code and Codex come from the installer, which is
+safe to run again on an existing install:
+
+```bash
+./install.sh --client claude-code --client codex --scope home
+```
+
+Its last lines say, for each client, whether the memory server is
+registered and whether the hooks are wired. `./verify.sh` reads the hook
+files of Claude Code and Codex again at any time, and says so when one of
+those two has Sill's hooks and no memory server registered; it does not
+look at Claude Desktop's settings. It runs none of the commands in the hook
+files. It starts Sill's own hook scripts once each, which does not show
+that a client runs them. [Hooks](../README.md#hooks-for-claude-code-and-codex)
+explains the choice between every project and one.
+
 Each local registration points to the installed `sill-mcp` executable and
 passes the absolute `backend/.env` path as a separate `--env-file` argument.
 Keep the file private. Set the PostgreSQL coordinates or `SILL_DB_DSN` in
@@ -68,8 +85,16 @@ sill connect codex --env-file "$(pwd -P)/backend/.env"
 Restart Codex. `codex mcp list` shows the registration, and `/mcp` inside a
 new session shows the connected server and tools. Check `[mcp_servers.sill]`
 in `${CODEX_HOME:-$HOME/.codex}/config.toml` if the server is missing. Allow
-the selected Sill tools when prompted. If you wired optional Codex CLI
-hooks, use `/hooks` to review and trust them again after a command changes.
+the selected Sill tools when prompted.
+
+If you wired hooks: Codex runs a new or changed hook only after you approve
+it. Open Codex, type `/hooks` and trust the Sill hooks (in the desktop app:
+Review hooks, or Settings > Hooks). For a project, trust the project in
+Codex first: until then Codex does not load its hooks at all. After an
+upgrade changes a hook command, Codex asks for that hook again.
+`./verify.sh` counts the Sill hooks Codex has no approval on record for. It
+cannot see a hook that Codex is asking for again because its command
+changed: `/hooks` shows that.
 [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 · [Codex hook review](https://learn.chatgpt.com/docs/hooks)
 
@@ -82,7 +107,9 @@ Run the registration on the same local host and with the Codex home
 used by the desktop app. Open **Settings > MCP servers**, check that
 Sill is enabled, then use **Restart** or quit and reopen the app. In a
 new Codex session running locally on the Mac, check `/mcp` and allow
-the requested Sill tool calls. [Desktop MCP settings](https://learn.chatgpt.com/docs/extend/mcp?surface=desktop)
+the requested Sill tool calls. Hooks wait for your approval here as in the
+CLI: choose Review hooks in the composer, or open Settings > Hooks.
+[Desktop MCP settings](https://learn.chatgpt.com/docs/extend/mcp?surface=desktop)
 
 ## Client capabilities and verification
 

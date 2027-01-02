@@ -77,12 +77,21 @@ def run_install(args, home, extra_env=None, timeout=60):
 
 
 def run_upgrade(args, extra_env=None, timeout=60):
-    env = {**os.environ}
+    # --hooks-only refuses when it finds no Sill environment to run the hooks
+    # under (see test_hooks_only_refuses_without_a_sill_environment). These
+    # tests are about the files it writes, so they name an interpreter.
+    env = {**os.environ, "SILL_PYTHON": sys.executable}
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", str(UPGRADE_SH), *args],
         capture_output=True, text=True, env=env, timeout=timeout,
     )
+
+
+# Hooks are wired for the selected or detected command-line clients only. Name
+# both, so that a test does not depend on which CLIs this machine has on PATH.
+BOTH = ["--client", "claude-code", "--client", "codex"]
+WIRE_HOME = 'CLIENTS=(claude-code codex)\nSCOPE=home\nstep_hook_wiring\n'
 
 
 def source_and_call(shell_body, home, timeout=30, extra_env=None):
@@ -93,6 +102,10 @@ def source_and_call(shell_body, home, timeout=30, extra_env=None):
     script = f'set -euo pipefail\nsource "{INSTALL_SH}"\n{shell_body}\n'
     env = {**os.environ, "HOME": str(home)}
     env.pop("CODEX_HOME", None)
+    # Step 9 keeps a small file for step 10, which a test that calls step 9 alone never reaches.
+    # Keep it in the test's own folder, not in this machine's temporary one.
+    if Path(home).parent.is_dir():
+        env["TMPDIR"] = str(Path(home).parent)
     env.update(extra_env or {})
     return subprocess.run(
         ["bash", "-c", script], capture_output=True, text=True, env=env, timeout=timeout,
@@ -112,13 +125,16 @@ def test_help_documents_the_scope_flag_and_both_values():
 
 def test_help_states_the_tradeoff_honestly_for_both_directions():
     r = run_install(["--help"], home="/nonexistent-unused-for-help")
-    out = r.stdout.lower()
-    # project: narrow blast radius, no cross-project mixing
+    out = " ".join(r.stdout.lower().replace("#", " ").split())
+    # project: narrow blast radius, hooks in the one project only
     assert "blast radius" in out
-    assert "cross-project" in out
-    # home: latency paid on every prompt, one store reachable by every project
+    assert "only the project you --hooks-for" in out
+    # home: latency paid on every prompt
     assert "latency" in out
     assert "every project" in out or "every prompt" in out
+    # and what the scope does not decide: the memory tools reach the one store from any project
+    assert "no cross-project mixing" not in out
+    assert "the memory tools are cross-project either way" in out
 
 
 def test_help_documents_default_scope_is_project():
@@ -148,7 +164,7 @@ def test_scope_flag_missing_value_exits_nonzero(tmp_path):
 def test_dry_run_home_scope_targets_user_scope_paths(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    r = run_install(["--dry-run", "--scope", "home"], home=home)
+    r = run_install(["--dry-run", "--scope", "home", *BOTH], home=home)
     assert r.returncode == 0, r.stderr
     out = r.stdout
     assert f"{home}/.codex/hooks.json" in out
@@ -164,7 +180,7 @@ def test_dry_run_project_scope_targets_the_hooks_for_path(tmp_path):
     project = tmp_path / "proj"
     project.mkdir()
     r = run_install(
-        ["--dry-run", "--scope", "project", "--hooks-for", str(project)], home=home,
+        ["--dry-run", "--scope", "project", "--hooks-for", str(project), *BOTH], home=home,
     )
     assert r.returncode == 0, r.stderr
     out = r.stdout
@@ -184,9 +200,9 @@ def test_dry_run_targets_actually_differ_between_scopes(tmp_path):
     project = tmp_path / "proj"
     project.mkdir()
 
-    home_out = run_install(["--dry-run", "--scope", "home"], home=home).stdout
+    home_out = run_install(["--dry-run", "--scope", "home", *BOTH], home=home).stdout
     project_out = run_install(
-        ["--dry-run", "--scope", "project", "--hooks-for", str(project)], home=home,
+        ["--dry-run", "--scope", "project", "--hooks-for", str(project), *BOTH], home=home,
     ).stdout
 
     assert home_out != project_out
@@ -201,26 +217,55 @@ def test_dry_run_default_scope_is_project_and_does_nothing_without_hooks_for(tmp
     r = run_install(["--dry-run"], home=home)
     assert r.returncode == 0, r.stderr
     assert "scope: project" in r.stdout
-    assert "--hooks-for not provided; skipping" in r.stdout
+    assert "No hooks were asked for, so this run wired none." in r.stdout
+    assert "closing lines" not in r.stdout          # a dry run prints none, so step 9 must not promise them
     assert f"{home}/.codex/hooks.json" not in r.stdout
     assert f"{home}/.claude/settings.json" not in r.stdout
 
 
-def test_dry_run_home_scope_also_honors_hooks_for_additively(tmp_path):
-    """--scope home does user-scope wiring unconditionally; --hooks-for
-    layers project-scope wiring on top rather than being ignored."""
+def test_home_scope_with_hooks_for_stops_before_anything_runs(tmp_path):
+    """The two used to be additive. Codex then listed every Sill hook twice: ten from
+    its home file and ten from the project's (its own loader, `hooks/list`, 0.180)."""
     home = tmp_path / "home"
     home.mkdir()
     project = tmp_path / "proj"
     project.mkdir()
-    r = run_install(
-        ["--dry-run", "--scope", "home", "--hooks-for", str(project)], home=home,
-    )
-    assert r.returncode == 0, r.stderr
-    out = r.stdout
-    assert f"{home}/.codex/hooks.json" in out
-    assert f"{project}/.codex/hooks.json" in out
-    assert f"{project}/.claude/settings.local.json" in out
+    for flags in (["--dry-run"], []):
+        r = run_install([*flags, "--scope", "home", "--hooks-for", str(project), *BOTH], home=home)
+        assert r.returncode == 2
+        assert "cannot be used together" in r.stderr and "twice" in r.stderr
+        assert "Nothing was installed or changed" in r.stderr
+        assert "Step 1/10" not in r.stdout
+    assert list(home.iterdir()) == [] and list(project.iterdir()) == []
+
+
+def test_hooks_for_the_home_folder_stops_before_anything_runs(tmp_path):
+    """Someone who wants hooks everywhere could type this. The home folder's .codex is the
+    folder Codex keeps its own hooks.json in, so the closing lines named that one file
+    twice, said twenty hooks ran, and called the home folder an untrusted project."""
+    home = tmp_path / "home"
+    home.mkdir()
+    for named in (str(home), str(home) + "/", str(home / "..") + "/home"):
+        for flags in (["--dry-run"], []):
+            r = run_install([*flags, "--hooks-for", named, *BOTH], home=home)
+            assert r.returncode == 2
+            assert "--hooks-for names your home folder" in r.stderr and "--scope home" in r.stderr
+            assert "Nothing was installed or changed" in r.stderr
+            assert "Step 1/10" not in r.stdout
+    assert list(home.iterdir()) == []
+
+
+def test_hooks_for_a_folder_that_is_not_there_stops_before_anything_runs(tmp_path):
+    """It used to stop at step 9 of 10, on a failed `cd`, after everything else had run."""
+    home = tmp_path / "home"
+    home.mkdir()
+    missing = tmp_path / "no such project"
+    for flags in (["--dry-run"], []):
+        r = run_install([*flags, "--hooks-for", str(missing), *BOTH], home=home)
+        assert r.returncode == 2
+        assert f"--hooks-for {missing}: no such folder" in r.stderr
+        assert "Step 1/10" not in r.stdout
+    assert list(home.iterdir()) == [] and not missing.exists()
 
 
 # --- real (non-dry-run) home-scope helper behavior, via source+call -----------
@@ -253,7 +298,7 @@ def test_home_scope_ambient_file_never_clobbers_existing_claude_md(tmp_path):
     assert "sill:home-scope-ambient" in content
 
 
-def test_home_scope_codex_render_writes_fresh_then_leaves_existing_alone(tmp_path):
+def test_home_scope_codex_render_writes_fresh_and_leaves_what_it_cannot_read(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     body = (
@@ -275,11 +320,15 @@ def test_home_scope_codex_render_writes_fresh_then_leaves_existing_alone(tmp_pat
     assert "{{SILL_PLUGIN_DIR}}" not in rendered
     assert str(REPO_ROOT / "plugin") in rendered
 
-    dst.write_text("TAMPERED-BY-TEST")
+    # A second run changes nothing, and a file that is not JSON is left as it is.
     r2 = source_and_call(body, home=home)
     assert r2.returncode == 0, r2.stderr
+    assert dst.read_text() == rendered and "already up to date" in r2.stdout
+    dst.write_text("TAMPERED-BY-TEST")
+    r3 = source_and_call(body, home=home)
+    assert r3.returncode == 0, r3.stderr
     assert dst.read_text() == "TAMPERED-BY-TEST"
-    assert "already exists" in r2.stdout
+    assert "NOT WIRED" in r3.stdout and "line 1" in r3.stdout and "Traceback" not in r3.stdout + r3.stderr
 
 
 def test_rendered_hook_command_handles_spaces_and_apostrophes(tmp_path):
@@ -339,7 +388,7 @@ def test_dry_run_home_scope_follows_codex_home(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     codex_home = tmp_path / "codex elsewhere"
-    r = run_install(["--dry-run", "--scope", "home"], home=home, extra_env={"CODEX_HOME": str(codex_home)})
+    r = run_install(["--dry-run", "--scope", "home", *BOTH], home=home, extra_env={"CODEX_HOME": str(codex_home)})
     assert r.returncode == 0, r.stderr
     assert f"{codex_home}/hooks.json" in r.stdout and "CODEX_HOME is set" in r.stdout
     assert f"{home}/.codex/hooks.json" not in r.stdout
@@ -350,7 +399,7 @@ def test_home_scope_writes_codex_hooks_beside_the_config_codex_reads(tmp_path, m
     home = tmp_path / "home"
     home.mkdir()
     codex_home = tmp_path / "codex elsewhere"
-    r = source_and_call('SCOPE=home\nstep_hook_wiring\n', home=home, extra_env={"CODEX_HOME": str(codex_home)})
+    r = source_and_call(WIRE_HOME, home=home, extra_env={"CODEX_HOME": str(codex_home)})
     assert r.returncode == 0, r.stderr
     hooks = codex_home / "hooks.json"
     assert "spontaneous-recall.py" in hooks.read_text()
@@ -368,7 +417,7 @@ def test_home_scope_without_codex_home_still_uses_the_default_directory(tmp_path
     home = tmp_path / "home"
     home.mkdir()
     for extra in ({}, {"CODEX_HOME": ""}):
-        r = source_and_call('SCOPE=home\nstep_hook_wiring\n', home=home, extra_env=extra)
+        r = source_and_call(WIRE_HOME, home=home, extra_env=extra)
         assert r.returncode == 0, r.stderr
         assert (home / ".codex/hooks.json").is_file() and "CODEX_HOME is set" not in r.stdout
 
@@ -492,6 +541,25 @@ def test_upgrade_force_hooks_without_hooks_for_errors(tmp_path):
     r = run_upgrade(["--force-hooks"])
     assert r.returncode != 0
     assert "--hooks-for" in (r.stdout + r.stderr)
+
+
+def test_hooks_only_refuses_without_a_sill_environment(tmp_path):
+    """It used to fall back to python3 on PATH, which has none of Sill's packages:
+    the four hooks that read the store then failed on every call."""
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "proj"
+    project.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(sys.executable)
+    # A new home with no ~/.local/share/sill-venv, and no pipx environment either.
+    env = {"HOME": str(home), "SILL_PYTHON": "", "PATH": f"{bin_dir}:/usr/bin:/bin", "PIPX_HOME": str(tmp_path / "pipx")}
+    for flags in ([], ["--dry-run"], ["--force-hooks"]):
+        r = run_upgrade(["--hooks-for", str(project), "--hooks-only", *flags], extra_env=env)
+        assert r.returncode != 0
+        assert "No Sill environment was found" in r.stderr and "install.sh" in r.stderr
+        assert list(project.iterdir()) == [] and list(home.iterdir()) == []
 
 
 # --- upgrade.sh: real hook-refresh behavior, scoped to tmp_path, DB-free ------
