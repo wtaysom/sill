@@ -86,6 +86,9 @@ for _home in OWN_HOMES:
 os.environ["HOME"] = SUITE_HOME
 for _name in FOLDER_SETTINGS:
     os.environ.pop(_name, None)
+# Where an identity card is looked for when SILL_STATE_DIR is not set. A fixture that strips every
+# SILL_ setting would otherwise leave a hook reading the card of whoever runs the suite.
+os.environ.pop("XDG_STATE_HOME", None)
 os.environ["SILL_EPISODIC_MEMORY_PATH"] = "off"
 
 

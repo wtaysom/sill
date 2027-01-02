@@ -41,9 +41,11 @@ IMAGES = {
 # One architecture has several names: Python and uname use the first of each
 # pair, the engine either, and an image Docker's own (amd64, arm64).
 ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
-TOOLS = ("bash", "cat", "dirname", "git", "ln", "mkdir", "rm", "sed", "sleep", "tar")
+# env and mktemp: verify.sh starts a hook in a folder and an environment made for it.
+# uname: the installer asks which system it is on before it asks which kind of Mac.
+TOOLS = ("bash", "cat", "dirname", "env", "git", "ln", "mkdir", "mktemp", "rm", "sed", "sleep", "tar", "uname")
 # On a Mac the installer also asks which kind of Mac it is on.
-MAC_TOOLS = ("uname", "sysctl")
+MAC_TOOLS = ("sysctl",)
 # What a Mac's workflow may hand to the installer besides the engine's socket:
 # where docker finds Homebrew's plugins, and pip's choice of ready-built files.
 MAC_PASSED_ON = ("DOCKER_CONFIG", "PIP_PREFER_BINARY")

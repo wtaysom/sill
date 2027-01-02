@@ -2081,12 +2081,21 @@ async def test_the_words_for_a_memory_that_keeps_changing_are_these_and_no_more(
 
 @pytest.mark.asyncio
 async def test_a_list_nested_too_deep_to_show_is_named_by_its_type(client):
-    # repr() gives up on it with an error that is not a ValueError (a Python caller only).
-    deep = []
-    for _ in range(100_000):
-        deep = [deep]
+    # repr() gives up on a list nested deep enough, with an error that is not a ValueError (a Python
+    # caller only). How deep that is depends on the Python: 3.14 follows a hundred thousand levels
+    # where 3.13 stops. So this list gives up by itself, and the really deep one only has to come
+    # back cut short.
+    class GivesUp(list):
+        def __repr__(self):
+            raise RecursionError("maximum recursion depth exceeded while getting the repr of an object")
+    GivesUp.__name__ = "list"
+    deep = GivesUp([[]])
     shown = api.shown_argument(deep)
     assert shown == "<a list that cannot be shown>"
+    nested = []
+    for _ in range(100_000):
+        nested = [nested]
+    assert len(api.shown_argument(nested)) <= 110
     said = await _refusal(client, "recall_by_id", {"memory_id": deep})
     assert said == INVALID.format("<a list that cannot be shown>")
     said = await _refusal(client, "forget", {"memory_id": deep})

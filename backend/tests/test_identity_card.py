@@ -43,10 +43,14 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
 def test_default_state_dir_is_never_under_tmp(monkeypatch):
     """The upstream lesson: rotation state in /tmp was wiped by a reboot and
-    silenced a worker for five days. The identity card guards the same way."""
+    silenced a worker for five days. The identity card guards the same way:
+    with nothing set it is kept under the home folder. The home here is a
+    made-up one, because the suite's own is a temporary folder, and on Linux
+    that is under /tmp."""
     monkeypatch.delenv("SILL_STATE_DIR", raising=False)
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
-    assert "/tmp" not in str(ic.default_state_dir())
+    monkeypatch.setenv("HOME", "/home/robin")
+    assert str(ic.default_state_dir()) == "/home/robin/.local/state/sill"
 
 
 def test_sill_state_dir_env_overrides_default(tmp_path, monkeypatch):

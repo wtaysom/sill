@@ -20,6 +20,15 @@ HOOK = Path(__file__).resolve().parents[2] / "plugin" / "hooks" / "spontaneous-r
 PROMPT = "Cedar meadow survey records and water retention in the spring"
 
 
+def test_the_suite_inherits_no_state_folder_from_whoever_runs_it():
+    """An identity card is looked for in SILL_STATE_DIR and then in XDG_STATE_HOME. A fixture that
+    strips every SILL_ setting leaves the second, so the suite starts without one: a hook under test
+    would otherwise read the names and the charter path of whoever runs the suite."""
+    assert "XDG_STATE_HOME" not in os.environ
+    text = (Path(__file__).resolve().parent / "conftest.py").read_text(encoding="utf-8")
+    assert 'os.environ.pop("XDG_STATE_HOME", None)' in text.split("@pytest.fixture", 1)[0]
+
+
 def test_the_suite_has_a_home_of_its_own(suite_home):
     home = os.environ["HOME"]
     assert home == suite_home.home and os.path.realpath(home) not in suite_home.own_homes
