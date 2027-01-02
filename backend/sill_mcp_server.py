@@ -33,10 +33,18 @@ from dotenv import load_dotenv
 from cognitive_memory_api import (
     CognitiveMemory,
     GoalPriority,
+    IdRefused,
+    Memory,
     MemoryInput,
     MemoryType,
+    RecallIdRefused,
     RelationshipInput,
     RelationshipType,
+    archived_advice,
+    archived_refusal,
+    prefix_bounds,
+    shown_argument,
+    whole_uuid,
 )
 from instance_config import InstanceConfigError, instance_dsn, load_instance_env, validate_dsn
 
@@ -45,24 +53,33 @@ from instance_config import InstanceConfigError, instance_dsn, load_instance_env
 # the model on the other end is told about when to use memory, so they say it.
 SERVER_INSTRUCTIONS = """\
 Sill is a long-term memory store shared by this person's sessions and clients. \
-Unless Sill's hooks are installed in this client, nothing from it reaches you \
-unasked: you see what you look up, and the store keeps what you put in it.
+Unless Sill's hooks are installed here, nothing from it reaches you unasked: \
+you see what you look up, and the store keeps what you put in it.
 
 Look things up with `recall` before relying on your impression of earlier \
-work: when the person points at something prior ("we decided", "last time", \
-a name you do not recognize), or when an earlier decision could change what \
-you are about to do. Treat what comes back as a pointer. A recalled claim \
-about the world or about code is worth checking against the source it names; \
-a recorded decision, preference or promise is itself the record.
+work: when the person points at something prior ("we decided", "last time"), \
+names a person or project of theirs you do not recognize, or when an earlier \
+decision could change what you are about to do. At the start of a conversation \
+you cannot tell whether one could, so before the first piece of work on the \
+person's own material (their writing, plans, household, code), look once, with \
+a query that names the subject and the kind of work, unless memories that bear \
+on it already came with their message: a preference or a constraint you would \
+not think to ask about is what the store is for. A question that is complete \
+by itself (a fact, a conversion, a definition) needs no lookup. Treat what \
+comes back as a pointer. A recalled claim about the world or code is worth \
+checking against the source it names; a recorded decision, preference or \
+promise is itself the record.
 
 Store with `remember` when asked, and when something is settled that a later \
-session will need: a decision and what would change it, a correction, a \
-stated preference, a quotation with where it came from. Write for a reader \
-who has none of this conversation, and lead with the point, because the \
-opening words are what later searches match. Set `speaker` to whoever said \
-it. Leave `production` out unless you know who did the work. Keep credentials \
-and long transcript text out. Say a memory was stored only after the tool \
-returns its id.\
+session will need: a decision and what would change it, a correction once you \
+have checked it, a standing preference, a quotation with where it came from. \
+Store it in the turn where it is settled; the conversation may end there. If \
+they also ask what was decided before, look before you store. Write for a \
+reader who has none of this conversation, and lead with the point: a preview \
+shows only the opening. Set `speaker` to whoever said it; for the person's own \
+words, their name if you know it, otherwise `user`. Leave `production` out \
+unless you know who did the work. Keep credentials and long transcript text \
+out. Say a memory was stored only after the tool returns its id.\
 """
 
 VALID_FORCES = ("assertive", "commissive", "declaration", "directive", "expressive")
@@ -158,6 +175,101 @@ def _require(args: dict[str, Any], key: str, tool: str) -> Any:
     return args[key]
 
 
+# Said to a caller who gave a short id to a tool that changes or links a memory.
+FULL_ID_ADVICE = ("recall_by_id takes the short id a recall block prints: it returns the memory with its full id, "
+                  "says which archived memory the id names, lists up to four memories that share it, or says "
+                  "that no memory has it.")
+
+
+def _whole_id(args: dict[str, Any], key: str, tool: str, *, memory: bool = True, item: str = "") -> UUID:
+    """An id for a tool that takes whole ids only.
+
+    Read strictly, as the fetch tools read one: UUID() reads some mistyped
+    ids as other ids, and most of these tools change what they are pointed
+    at. `memory` is False for an id that is not a memory's (a goal's, a
+    worldview row's), which recall_by_id cannot look up. `item` says where
+    in a list the id stands.
+    """
+    if key not in args:
+        raise ValueError(f"Missing required argument '{key}'{item} for tool '{tool}'")
+    value = args[key]
+    whole = whole_uuid(value.strip()) if isinstance(value, str) else None
+    if whole is None:
+        said = f"{tool} needs a full UUID in '{key}'{item} and got {shown_argument(value)}."
+        raise IdRefused(f"{said} {FULL_ID_ADVICE}" if memory else said)
+    return whole
+
+
+async def _fetch_batch(client: CognitiveMemory, memory_ids: list[Any]) -> list[Memory]:
+    """The memories a batch names, or one refusal that names every id it refuses.
+
+    The ids are resolved one after another, so a batch never holds more than
+    one connection. A store that cannot answer raises its own error at once.
+
+    A short id is asked about once in a call, however often it is given and
+    however it is spelled, so that one call cannot say two things about it;
+    it is counted in each place it stands. What the store is asked is the
+    range of ids that can start with its digits, and that range is what the
+    answer is remembered by: it is the same whatever the case of the digits,
+    the space around them and the dashes among them. Only what is asked of
+    the store is remembered. A whole id is read without a question, and what
+    is not an id is refused in each place as it was given there.
+
+    When every id resolves, one statement reads them all whatever their
+    state. Which of them are archived, and which rows are returned and
+    counted as used, are then true of the store at one moment: a memory
+    archived while the call runs is refused as archived or is returned, and
+    is never left out without a word. If one of them is archived the batch
+    is refused: the server has read the rows by then, and it returns none of
+    them and counts no use. A whole id that no memory has is not refused: it
+    is left out of the answer.
+
+    When an id has already been refused, nothing will be returned, so the
+    memories are not read: the store is asked only which of the others are
+    archived, so that the refusal names those too.
+
+    A refusal that names an archived memory ends with the advice of the
+    client that was asked, which is this server's own.
+    """
+    outcome: list[UUID | RecallIdRefused] = []
+    answers: dict[tuple[UUID, UUID], UUID | RecallIdRefused] = {}
+    for memory_id in memory_ids:
+        # None for a whole id and for what is not an id: neither is asked about, so neither is remembered.
+        asked = prefix_bounds(memory_id.strip()) if isinstance(memory_id, str) else None
+        if asked in answers:
+            outcome.append(answers[asked])
+            continue
+        try:
+            one: UUID | RecallIdRefused = await client.resolve_recall_id(memory_id)
+        except RecallIdRefused as exc:
+            one = exc
+        if asked is not None:
+            answers[asked] = one
+        outcome.append(one)
+    resolved = [one for one in outcome if isinstance(one, UUID)]
+    memories: list[Memory] = []
+    archived: set[UUID] = set()
+    if len(resolved) == len(outcome):
+        memories, archived = await client.recall_batch_unless_archived(resolved)
+    elif resolved:
+        archived = await client.archived_among(resolved)
+    advice = client.archived_advice
+    outcome = [archived_refusal(one, advice) if one in archived else one for one in outcome]
+    refused = [one for one in outcome if isinstance(one, RecallIdRefused)]
+    if len(refused) == 1 and len(memory_ids) == 1:
+        raise refused[0]
+    if len(refused) == 1:
+        raise RecallIdRefused(f"Nothing is returned: 1 of the {len(memory_ids)} ids was refused. {refused[0].facts}",
+                              archived=refused[0].archived, advice=advice)
+    if refused:
+        lines = [f"Nothing is returned: {len(refused)} of the {len(memory_ids)} ids were refused."]
+        lines += [f"- {exc.facts}" for exc in refused]
+        if any(exc.archived for exc in refused):
+            lines.append(advice)
+        raise IdRefused("\n".join(lines))
+    return memories
+
+
 from session_identity import mint_context
 
 
@@ -229,7 +341,18 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
 
     if name == "recall_by_id":
         memory_id = await client.resolve_recall_id(_require(args, "memory_id", name))
-        return await client.recall_by_id(memory_id)
+        memory = await client.recall_by_id(memory_id)
+        if memory is None:
+            # null is the answer for an id no memory has, and for nothing else.
+            state = await client.memory_state(memory_id)
+            if state == "archived":
+                raise archived_refusal(memory_id, client.archived_advice)
+            if state == "active":
+                # Un-archived between the two questions, as reopening a goal restores its commitments.
+                memory = await client.recall_by_id(memory_id)
+                if memory is None:
+                    raise RuntimeError(f"Memory {memory_id} changed while it was being read. Try again.")
+        return memory
 
     if name == "recall_recent":
         limit = int(args.get("limit", 10))
@@ -261,7 +384,11 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         memory_ids = _require(args, "memory_ids", name)
         if not isinstance(memory_ids, list):
             raise ValueError("memory_ids must be an array of strings")
-        return await client.recall_batch([await client.resolve_recall_id(mid) for mid in memory_ids])
+        # Said here and not in the schema: the library's own refusal of a list for its length does not say
+        # what the limits are, and sends a list that is too long back whole.
+        if not 1 <= len(memory_ids) <= 20:
+            raise ValueError(f"recall_batch takes from 1 to 20 ids in one call and got {len(memory_ids)}.")
+        return await _fetch_batch(client, memory_ids)
 
     if name == "remember":
         content = _require(args, "content", name)
@@ -315,8 +442,8 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         )
 
     if name == "connect":
-        from_id = UUID(_require(args, "from_id", name))
-        to_id = UUID(_require(args, "to_id", name))
+        from_id = _whole_id(args, "from_id", name)
+        to_id = _whole_id(args, "to_id", name)
         rel = RelationshipType(_require(args, "relationship", name))
         await client.connect_memories(
             from_id,
@@ -332,13 +459,14 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         if not isinstance(items, list):
             raise ValueError("relationships must be an array")
         rels: list[RelationshipInput] = []
-        for item in items:
+        for place, item in enumerate(items, start=1):
             if not isinstance(item, dict):
                 raise ValueError("relationships items must be objects")
+            where = f" of relationship {place}"
             rels.append(
                 RelationshipInput(
-                    from_id=UUID(str(item["from_id"])),
-                    to_id=UUID(str(item["to_id"])),
+                    from_id=_whole_id(item, "from_id", name, item=where),
+                    to_id=_whole_id(item, "to_id", name, item=where),
                     relationship_type=RelationshipType(str(item["relationship_type"])),
                     confidence=float(item.get("confidence", 0.8)),
                     context=item.get("context"),
@@ -348,20 +476,20 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         return {"ok": True}
 
     if name == "find_causes":
-        memory_id = UUID(_require(args, "memory_id", name))
+        memory_id = _whole_id(args, "memory_id", name)
         return await client.find_causes(memory_id, depth=int(args.get("depth", 3)))
 
     if name == "find_contradictions":
-        memory_id = args.get("memory_id")
-        mid = UUID(memory_id) if memory_id else None
+        # Only an id left out, or null, asks about every memory: "" or 0 must not.
+        mid = None if args.get("memory_id") is None else _whole_id(args, "memory_id", name)
         return await client.find_contradictions(mid)
 
     if name == "find_supporting_evidence":
-        worldview_id = UUID(_require(args, "worldview_id", name))
+        worldview_id = _whole_id(args, "worldview_id", name, memory=False)
         return await client.find_supporting_evidence(worldview_id)
 
     if name == "link_concept":
-        memory_id = UUID(_require(args, "memory_id", name))
+        memory_id = _whole_id(args, "memory_id", name)
         concept = _require(args, "concept", name)
         strength = float(args.get("strength", 1.0))
         return await client.link_concept(memory_id, concept, strength=strength)
@@ -390,7 +518,7 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         )
 
     if name == "follow_supersedes":
-        memory_id = UUID(_require(args, "memory_id", name))
+        memory_id = _whole_id(args, "memory_id", name)
         return await client.follow_supersedes(
             memory_id,
             max_depth=int(args.get("max_depth", 10)),
@@ -445,13 +573,13 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         return await client.get_goals(priority=gp)
 
     if name == "link_commitment":
-        memory_id = UUID(_require(args, "memory_id", name))
-        goal_id = UUID(_require(args, "goal_id", name))
+        memory_id = _whole_id(args, "memory_id", name)
+        goal_id = _whole_id(args, "goal_id", name, memory=False)
         await client.link_commitment(memory_id, goal_id)
         return {"memory_id": str(memory_id), "goal_id": str(goal_id)}
 
     if name == "change_goal_priority":
-        goal_id = UUID(_require(args, "goal_id", name))
+        goal_id = _whole_id(args, "goal_id", name, memory=False)
         priority = GoalPriority(_require(args, "priority", name))
         await client.change_goal_priority(goal_id, priority, args.get("reason"))
         return {"goal_id": str(goal_id), "priority": priority.value}
@@ -471,6 +599,9 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
             except Exception as exc:
                 if not continue_on_error:
                     if not results:
+                        if isinstance(exc, IdRefused):
+                            # Which operation held the id; the message for a later one says so below.
+                            raise IdRefused(f"operation 1 of {len(ops)} ({op_name}): {exc}") from exc
                         raise
                     done = len(results)
                     raise RuntimeError(
@@ -485,7 +616,7 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
     # =========================================================================
 
     if name == "forget":
-        memory_id = UUID(_require(args, "memory_id", name))
+        memory_id = _whole_id(args, "memory_id", name)
         reason = args.get("reason", "")
         result = await client.forget(memory_id, reason=reason)
         return {"archived": result, "memory_id": str(memory_id)}
@@ -498,7 +629,7 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         return {"suggestion_id": str(suggestion_id)}
 
     if name == "update_importance":
-        memory_id = UUID(_require(args, "memory_id", name))
+        memory_id = _whole_id(args, "memory_id", name)
         new_importance = float(_require(args, "importance", name))
         reason = args.get("reason", "")
         result = await client.update_importance(memory_id, new_importance, reason=reason)
@@ -512,7 +643,7 @@ async def _dispatch_tool(client: CognitiveMemory, name: str, args: dict[str, Any
         return {"request_id": str(request_id)}
 
     if name == "flag_for_review":
-        memory_id = UUID(_require(args, "memory_id", name))
+        memory_id = _whole_id(args, "memory_id", name)
         question = _require(args, "question", name)
         review_id = await client.flag_for_review(memory_id, question)
         return {"review_id": str(review_id)}
@@ -579,6 +710,10 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "recall",
+            "Look here before the first piece of work on the person's own material in a "
+            "conversation, unless memories that bear on it already came with their message, "
+            "and when they point at something earlier or name a person or a project of theirs "
+            "that you do not recognize. A question complete by itself needs no lookup. "
             "Recall relevant memories (hybrid_recall: vector + full-text, fused with RRF). "
             "Results are ordered best-first. The `score` field is a reciprocal-rank-fusion "
             "score, NOT a cosine similarity: it is ~0.0164 for a top hit found by one of the "
@@ -607,8 +742,10 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "recall_by_id",
-            "Fetch one memory by full UUID or the short id from a recall block. "
-            "A prefix must be unique and contain at least 8 hexadecimal digits.",
+            "Fetch one active memory by full UUID or the short id from a recall block (a prefix of at least "
+            "8 hexadecimal digits, unique among all memories, archived ones included). An id that names an "
+            "archived memory is refused: the refusal gives its full UUID and says how to read it. "
+            "A full UUID that no memory has answers null.",
             {
                 "type": "object",
                 "properties": {"memory_id": {"type": "string"}},
@@ -650,15 +787,17 @@ def _tools() -> list[Any]:
         _tool(
             "recall_batch",
             "Fetch full memories after recall_preview or from a recall block. For each memory, "
-            "pass its full UUID or its short id (a unique prefix of at least 8 hexadecimal digits).",
+            "pass its full UUID or its short id (a prefix of at least 8 hexadecimal digits, unique among all "
+            "memories, archived ones included), from 1 to 20 in one call. Only active memories are returned. "
+            "If any id cannot be resolved, or names an archived memory, nothing is returned and the refusal "
+            "names every such id; a full UUID that no memory has is left out of the answer.",
             {
                 "type": "object",
                 "properties": {
+                    # No minItems or maxItems: the handler says the limits, 1 and 20, in its own sentence.
                     "memory_ids": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "minItems": 1,
-                        "maxItems": 20,
                     },
                 },
                 "required": ["memory_ids"],
@@ -667,7 +806,10 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "remember",
-            "Store one memory (embedding generated in the database). Write content that a "
+            "Store one memory (embedding generated in the database). Store what a later "
+            "session will need (a decision, a checked correction, a standing preference) in "
+            "the turn where it is settled, and keep credentials and long transcript text out. "
+            "Write content that a "
             "reader without this conversation can use, and lead with the point. Each memory "
             "records `speaker` (whose utterance it was) and, optionally, `production` (who did "
             "the intellectual work, as declared; null means nobody has declared). The first is "
@@ -690,7 +832,7 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "remember_batch",
-            "Store many memories (single DB connection).",
+            "Store many memories (single DB connection). Keep credentials and long transcript text out.",
             {
                 "type": "object",
                 "properties": {
@@ -718,7 +860,7 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "remember_batch_raw",
-            "Store many memories using precomputed embeddings (bypasses get_embedding). Supply the active embedding_profile fingerprint for prompted profiles; optional in raw mode.",
+            "Store many memories using precomputed embeddings (bypasses get_embedding). Supply the active embedding_profile fingerprint for prompted profiles; optional in raw mode. Keep credentials and long transcript text out.",
             {
                 "type": "object",
                 "properties": {
@@ -1120,8 +1262,9 @@ def _tools() -> list[Any]:
             "expressive (a stated attitude; sincere or not), declaration (an act that makes something so; "
             "within the speaker's standing or not). Null or omitted is untagged and read as assertive.")},
         "speaker": {"type": ["string", "null"], "description": (
-            "Whose act this records: the person's name for their words, this instance's name for its own "
-            "conclusions, an author's name for a quotation. No author is inferred; omitted records no speaker.")},
+            "Whose act this records: the person's name for their words (`user` if you do not know it), this "
+            "instance's name for its own conclusions (`instance` if it has none), an author's name for a "
+            "quotation. No author is inferred; omitted records no speaker.")},
         "production": {"type": ["object", "string", "null"], "description": (
             "Who did the intellectual work, as declared. This is not the speaker. Omit or pass null when you "
             "have not established it; null means undeclared and nothing is inferred. Pass the full object, "
@@ -1144,7 +1287,15 @@ def _tools() -> list[Any]:
     return tools
 
 
-async def _run_server(dsn: str) -> None:
+async def _run_server(dsn: str, env_file: Path | None = None) -> None:
+    """Serve the store at `dsn` over stdio until the client goes away.
+
+    `env_file` is the instance file that selected this store, when one did. A
+    refusal that says how to read an archived memory then gives the `sill
+    show` command with that file: the bare command reads the store that the
+    reader's shell selects, which need not be this one. The advice is put on
+    the client this server holds, which no other server in the process has.
+    """
     try:
         from mcp.server import Server
         from mcp.server.models import InitializationOptions
@@ -1158,6 +1309,7 @@ async def _run_server(dsn: str) -> None:
     server = Server("sill")
 
     client = await CognitiveMemory.create(dsn)
+    client.archived_advice = archived_advice(env_file)
 
     @server.list_tools()
     async def list_tools():
@@ -1232,8 +1384,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             settings = load_instance_env(args.env_file)
             dsn = instance_dsn(settings) if args.dsn is None else validate_dsn(args.dsn)
+            # The file is what selects this store only when no --dsn was given in its place.
+            selected_by = args.env_file if args.dsn is None else None
             with _without_pg_environment():
-                asyncio.run(_run_server(dsn))
+                asyncio.run(_run_server(dsn, env_file=selected_by))
         return 0
     except KeyboardInterrupt:
         return 130

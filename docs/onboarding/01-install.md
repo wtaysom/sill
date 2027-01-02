@@ -25,6 +25,37 @@ connect several clients to this checkout in one run. Without that flag,
 the installer selects the Claude Code and Codex CLIs it detects on
 `PATH`. For desktop-only setup, select the client explicitly.
 
+For Claude Code and Codex together, with hooks in every project. Run it
+once, from the `sill` folder:
+
+```bash
+./install.sh --client claude-code --client codex --scope home
+./verify.sh
+```
+
+Between the two commands, open Codex, type `/hooks` and trust the Sill
+hooks. Until you do, `./verify.sh` ends by saying that the hooks still need
+something from you, in place of `All checks passed.`
+[The first evening](first-evening.md) has this path on one page, in order,
+through to the instance's name.
+
+`--scope home` adds Sill's hooks for every project at once, so that each
+prompt arrives with the memories that bear on it. The cost is that every
+prompt in every project waits for the recall hook before the model answers.
+Without it the two clients get the memory tools and no hooks. The memory
+tools reach the one store from any project either way. To wire one project
+instead, replace `--scope home` with `--hooks-for /path/to/project`, and
+check it with `./verify.sh --hooks-for /path/to/project`.
+
+The installer's last lines say, for each client, whether the memory server
+is registered, whether the hooks are wired and in which file, and the
+command that wires them when they are not. They also give the `./verify.sh`
+command that fits the install you ran. Codex runs a new or changed hook
+only after you approve it. Open Codex, type `/hooks` and trust the Sill
+hooks (in the desktop app: Review hooks, or Settings > Hooks). For a
+project, trust the project in Codex first: until then Codex does not load
+its hooks at all.
+
 The installer puts the Sill commands in a pipx environment if pipx is
 available. Otherwise it uses a virtual environment under
 `~/.local/share/sill-venv` and links the commands into `~/.local/bin`. Add
@@ -41,9 +72,24 @@ docker compose -f backend/docker-compose.yml ps
 ```
 
 `verify.sh` checks the services and schema, an MCP handshake over stdio, the
-seed, and hook and adapter fixtures. If you chose `./install.sh --no-seed`,
-use `./verify.sh --no-seed` as well. A passing smoke check means you can
-move on to testing the tools inside your client.
+seed, the hook files of Claude Code and Codex, and adapter fixtures. If
+you chose `./install.sh --no-seed`, use `./verify.sh --no-seed` as well. A
+passing smoke check means you can move on to testing the tools inside your
+client. When Claude Code or Codex is connected and has no hooks, or Codex
+has no approval on record for them yet, the last line says so in place of
+`All checks passed.` and the fourth check says what to do. The fourth
+check ends by running `sill conversations check`, for search over your
+earlier conversations, which a separate plugin adds
+([Searching your earlier conversations](../conversation-search.md)). It is
+optional and never fails `verify.sh`: without the plugin one line says so,
+and with a plugin whose search does not work, what is left to do is listed
+and the last line says so too.
+
+The fourth check reads those hook files and runs nothing they say. It
+starts each registered Sill hook script itself, once, on a made-up event,
+and says whether it ended cleanly. That shows the scripts start and end
+cleanly under their interpreter. It does not show that a client runs them:
+the next section says how to see that.
 
 ## Connect your client
 
@@ -52,6 +98,10 @@ the client lists the Sill memory tools and allow the selected calls if
 prompted. Claude Code uses `~/.claude.json`. For each app's registry,
 permissions, and connection checks, follow the
 [client setup guide](../desktop-clients.md).
+
+If you wired hooks, send any prompt in Claude Code: a line that begins
+`[TIME]` shows that the prompt hook ran. In Codex, `/hooks` lists the Sill
+hooks and whether each is trusted.
 
 ## Remember and recall
 
@@ -88,8 +138,19 @@ behavior depend on the host and its hook configuration.
 **Done when:** `sill identity show` prints a card whose name is
 `null (not yet christened)`.
 
-The identity card records which tools and project an instance uses. Set the
-engine and harnesses to match your installation. This example uses Claude Code.
+The identity card is one file for the whole install, kept outside the
+checkout, so it does not matter which folder you run these commands from.
+`init` creates it. The three fields set in the second line describe the
+install for whoever reads the card later, and nothing else depends on them:
+`--engine` is the client the instance mostly runs in (`claude`, `codex`),
+`--scope` is where its hooks are wired (`home`, `project`), and
+`--harnesses` lists every wired client, with commas between them. This
+example is Claude Code alone with hooks in one project. For both clients
+with `--scope home`, the second line is
+`sill identity set --engine claude --scope home --harnesses claude,codex`.
+If a card already exists, `init` says so and leaves it as it is, and the
+second line would overwrite those three fields: look at `sill identity
+show` first.
 
 ```bash
 sill identity init
@@ -100,6 +161,7 @@ sill identity show
 ```text
 identity: /path/to/state/identity.json
   name:          null (not yet christened)
+  person:        null
   charter_path:  null
   born_at:       2026-08-05T16:18:07.785014+00:00
   engine:        claude
@@ -115,9 +177,16 @@ unreadable." Both cases are reported, in plain language, without a
 traceback. Set the name and charter during [christening](05-christening.md).
 See the [identity field reference](../identity.md).
 
+Once the card holds a name or your name, the prompt hook tells every
+session who it is, in a line the assistant gets and your terminal does not
+show. To see that it arrived, ask the assistant who it is. `sill identity
+show` prints the card the line is read from.
+
 ### Worker permissions
 
-Phase 4 of the optional onboarding sequence.
+Phase 4 of the optional onboarding sequence. Skip this section unless the
+instance is going to run scheduled sessions while you are away: nothing in
+your own sessions needs it.
 
 **Done when:** a headless agent-CLI run in this project's directory
 **creates a file**. Not "exits 0" — a denied run also exits 0.
@@ -212,7 +281,9 @@ be debugging scope and pattern syntax at the same time.
 
 **What this list does not grant is a read path into memory**, and there is no
 `Bash(sill recall *)` to add — the CLI has no `recall` subcommand (`sill
---help` lists `seed`, `db`, `verify`, `notice`, `identity`, `backfill`).
+--help` lists `seed`, `db`, `connect`, `show`, `verify`, `notice`,
+`identity`, `backfill`, `conversations`; `show` prints one memory whose ID
+is already known and searches nothing).
 Recall reaches a beat through the **MCP server**, not the shell, so a beat
 that needs to look something up needs `sill` connected in the harness the
 worker spawns (see [client setup](../desktop-clients.md)), not another `Bash(...)` entry here. A beat asked to

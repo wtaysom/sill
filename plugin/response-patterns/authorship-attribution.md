@@ -2,15 +2,27 @@
 name: authorship-attribution
 enabled: true
 # Ported from agi-memory .claude/response-patterns/authorship-attribution.md (2026-08-04).
+#
+# This file names nobody. Two placeholders stand for the two names on the
+# identity card (`sill identity show`):
+#
+#   {instance}   the name this instance was given    (the card's `name`)
+#   {person}     what its person is called           (the card's `person`)
+#
+# The hook fills each in when it loads this file, as literal text, so a name
+# with a dot or a bracket in it means only itself. A pattern whose placeholder
+# has no name to take is left out. Before the christening that is the
+# {instance} pattern. With no card, or with a card that cannot be read, it is
+# all three, and the five patterns that name nobody are the ones that run.
 patterns:
-  - "\bsili (wrote|said|claimed|concluded|authored|stated|observed)\b"
-  - "\bwilliam (wrote|said|claimed|concluded|authored|stated|mentioned|noted|asked)\b"
+  - "(?<!\w){instance}\s+(wrote|said|claimed|concluded|authored|stated|observed)\b"
+  - "(?<!\w){person}\s+(wrote|said|claimed|concluded|authored|stated|mentioned|noted|asked)\b"
   - "\byou wrote\b"
   - "\byou said\b"
   - "\byour (quote|essay|story|book|draft|piece)\b"
   - "\bi concluded\b"
   - "\bi wrote\b"
-  - "\bquoted william\b"
+  - "\bquoted\s+{person}(?!\w)"
 ---
 
 Authorship/attribution claim in outgoing prose: "{matched}"

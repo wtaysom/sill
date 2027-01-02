@@ -81,10 +81,15 @@ def test_rotation_write_failure_preserves_previous_json(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_state_path_is_never_tmp():
+def test_state_path_is_never_tmp(monkeypatch):
     """The upstream lesson: rotation state in /tmp was wiped by a reboot and
-    silenced the beats for five days."""
-    assert "/tmp" not in str(bw.default_state_path())
+    silenced the beats for five days. With nothing set it is kept under the
+    home folder. The home here is a made-up one, because the suite's own is a
+    temporary folder, and on Linux that is under /tmp."""
+    monkeypatch.delenv("SILL_BEAT_STATE_PATH", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setenv("HOME", "/home/robin")
+    assert str(bw.default_state_path()) == "/home/robin/.local/state/sill/beat-rotation.json"
 
 
 @pytest.mark.parametrize("text,expected_substring", [

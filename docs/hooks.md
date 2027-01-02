@@ -29,14 +29,20 @@ grep -rl permissionDecision plugin/hooks/
 #    plugin/hooks/tool-type-witness.py
 ```
 
-Disabling any hook is a matter of removing or commenting out one entry
-in `~/.claude/settings.local.json` (or `<project>/.codex/hooks.json`
-for Codex).
+Disabling any hook is a matter of removing one entry from the file the
+installer wrote it into: `~/.claude/settings.json` and
+`~/.codex/hooks.json` (`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set)
+after `--scope home`, or
+`<project>/.claude/settings.local.json` and `<project>/.codex/hooks.json`
+after `--hooks-for <project>`. Remove the entry; do not comment it out.
+These files are strict JSON, and the installer leaves alone a file it
+cannot read.
 
 The default wiring is in `plugin/codex.hooks.json.template`. The
 installer copies it (with `{{SILL_PLUGIN_DIR}}` substituted) to both
 Codex and Claude Code config locations when you run
-`./install.sh --hooks-for <project>`. Five hooks —
+`./install.sh --hooks-for <project>` or `./install.sh --scope home`, for
+the clients selected with `--client`. Five hooks —
 `track-verification`, `check-agreement`, `check-corrections`,
 `precompact-snapshot`, `goodnight-checkpoint` — are **not** in that
 default template; each section below says so and gives what to wire
@@ -97,7 +103,7 @@ grep -l "_harness" plugin/hooks/*.py
 | `spontaneous-recall` | UserPromptSubmit | yes | Claude Code + Codex. Recall reads `prompt`, a field neither harness's payload is known to diverge on (the *inject* slot in `docs/adapters.md`; that compatibility is inferred, not independently confirmed against a live Codex sample). The `[TIME]` header also reads `transcript_path` and `prompt_id` when the payload carries them, and both transcript schemas; without a transcript it falls back to the per-project row. |
 | `write-recall` | PostToolUse | yes | Claude Code + Codex. Harness-normalized — `_harness.written_files` reads Claude's `Write`/`Edit`/`MultiEdit` and Codex's `apply_patch` alike, file by file. It needs a session id in the payload; both harnesses send one. |
 | `track-reuse` | Stop | yes | Claude Code + Codex. Harness-normalized — `_harness.join_mcp_name` fixes the unseparated Codex transcript join (`mcp__sillrecall_batch` → `mcp__sill__recall_batch`). |
-| `attribution-check` | PreToolUse | yes | Claude Code + Codex. Harness-normalized (F2 shell/MCP branch); F1 (beat-citation check) is dormant on a fresh install regardless of harness. |
+| `attribution-check` | PreToolUse | yes | Claude Code + Codex. Harness-normalized (F2 shell/MCP branch). F1 (the beat-citation check) finds no session files on a fresh install and so warns about every "beat N" it reads, on either harness. |
 | `state-language-check` | PreToolUse | yes | Claude Code + Codex. Harness-normalized; also fixes a real bug where the `apply_patch` branch read `tool_input["command"]` (shell's key) instead of `"input"` (the patch body's actual key) — it never extracted anything on Codex even though `apply_patch` was already in its matcher. |
 | `shell-idiom-guard` | PreToolUse | yes | Claude Code + Codex. Harness-normalized — this is the guard the previous release's Codex matcher gap disabled there entirely (it matched `tool_name == "Bash"` only). |
 | `stored-slot-guard` | PreToolUse | yes | Claude Code + Codex. Harness-normalized; a multi-file `apply_patch` is judged file-by-file via `written_files`, not just its first file. |
@@ -135,7 +141,10 @@ results as `additionalContext`. Every genuine prompt — including a
 short one that skips recall itself — also gets a one-line `[TIME]`
 header (local time, typed user message count and gap when known), and a
 headless/detached-beat gate silences the whole hook for
-non-interactive `--print` invocations. A typed message over 2,000
+non-interactive `--print` invocations. Once the identity card holds a
+name or the person's name, the assistant's context also opens with one
+`[IDENTITY]` line, ahead of everything else. See *The `[IDENTITY]` line*
+below. A typed message over 2,000
 characters is split into passages for recall. See *Long messages*
 below. The hook can also search separately for names and short phrases
 in double quotation marks. See *Names and quoted phrases* below.
@@ -146,9 +155,28 @@ in double quotation marks. See *Names and quoted phrases* below.
 
 - `SILL_DB_CONTAINER` (default `sill_db`), `SILL_DB_USER` (default
   `sill`), `SILL_DB_NAME` (default `sill`).
-- `SILL_EPISODIC_MEMORY_PATH` — path to the episodic-memory CLI.
-  Unset = degrade gracefully (sill-only recall).
-- `PERSONAL_SUPERPOWERS_DIR` (default `~/.config/superpowers`).
+- `SILL_EPISODIC_MEMORY_PATH` — not needed. Unset, the hook finds the
+  episodic-memory plugin where Claude Code records it
+  (`~/.claude/plugins/installed_plugins.json`), at every run; with no
+  plugin installed it recalls from Sill alone. Set it to the plugin's
+  `cli/episodic-memory` file, or to the plugin's folder, to use a copy
+  somewhere else, or to `off` to switch the conversation search off.
+  Without this setting the hook keeps to Claude Code's record: a plugin
+  installed for one project is used only by a session started in that
+  project's folder, and one that is switched off (`enabledPlugins` in
+  `~/.claude/settings.json`, or in the project's `.claude/settings.json`
+  or `.claude/settings.local.json`, which are read over it) is not
+  searched. If the record or one of those files is there and cannot be
+  read for certain, no search is made. See
+  [Searching your earlier conversations](conversation-search.md).
+- `PERSONAL_SUPERPOWERS_DIR`, `EPISODIC_MEMORY_CONFIG_DIR`,
+  `XDG_CONFIG_HOME` — the plugin's own settings for where it keeps its
+  archive and index (default `~/.config/superpowers`). The plugin reads
+  all three by itself. The hook reads them in the plugin's order, only
+  to see whether there is an index to search, and sets none of them: the
+  plugin's command gets the hook's own environment, with two changes.
+  When `node` was found off the `PATH`, its folder is added at the end
+  of the `PATH`; and `EPISODIC_MEMORY_SUMMARIZER_GUARD` is taken out.
 - `SILL_LOG_DIR` (default `/tmp`) — hook log, plus where the recall
   sidecar (`recall-sidecar-<session>.jsonl` / `-recent.jsonl`,
   consumed by `track-reuse`) and the response-pattern carry-forward
@@ -159,7 +187,21 @@ in double quotation marks. See *Names and quoted phrases* below.
   lookup entries count distinct names and phrases that contributed
   results. They omit the terms themselves, though those words can
   still appear in the keywords or prompt opening. Only the owner can
-  read the log.
+  read the log. The conversation search keeps small files here too.
+  Three kinds are empty and named for a session:
+  `conversation-search-asking-<session>` while a search is being made,
+  `conversation-search-paused-<session>` once a session makes no further
+  search, and `conversation-search-said-<session>` once it has been told
+  of a failure. The hook sweeps away those that are a week old when it
+  writes one of the last two. Two kinds are named for a client:
+  `conversation-search-hook-<client>.json`, the record of a failed
+  search that `sill conversations check` reads, and
+  `conversation-search-ran-<client>.json`, written when a search has run
+  since that failure. None of them holds a message or anything from a
+  conversation.
+- `SILL_STATE_DIR`, then `XDG_STATE_HOME` — where the identity card is
+  looked for (default `~/.local/state/sill/identity.json`), by the same
+  rule as `sill identity`. See *The `[IDENTITY]` line* below.
 - `SILL_DETACHED_BEAT`, `SILL_INTERACTIVE`, `SILL_HEADLESS_TOOL` — the
   headless gate, see below.
 - Ambient, set by Claude Code itself, not by you:
@@ -170,8 +212,10 @@ in double quotation marks. See *Names and quoted phrases* below.
 | Recall setting | Default | Accepted values and effect |
 |---|---:|---|
 | `SILL_RECALL_MAX_MEMORIES` | `5` | Integer from 0 through 50. Zero skips store recall. With a positive limit, quoted phrases can add up to three memories beyond it. |
-| `SILL_RECALL_MAX_CONVERSATIONS` | `2` | Integer from 0 through 50. Zero skips the optional conversation search. |
-| `SILL_RECALL_MIN_QUERY_LENGTH` | `20` | Integer from 0 through 10,000. Zero removes the minimum length. The topical keyword check still applies. There is no maximum for a typed message; a prompt over 2,000 characters that nobody typed gets the time header alone. |
+| `SILL_RECALL_MAX_CONVERSATIONS` | `2` | Integer from 0 through 50. Zero skips the optional conversation search. Past the second, conversations are dropped before memories when the context would not fit. |
+| `SILL_RECALL_MIN_CONVERSATION_MATCH` | `70` | Integer from 0 through 100. The lowest match, in the plugin's own per cent, at which an earlier conversation is shown; a match at the floor is shown. Zero shows the nearest ones however far off they are, as far as the other rules allow. |
+| `SILL_RECALL_CONVERSATION_SECONDS` | `10` | Integer from 1 through 30. The most seconds the conversation search may take. In the runs behind the default a search took under a second. One that uses the whole allowance is stopped, with what it started that is still in its process group, and is the last that session makes. One that finishes just inside the allowance is not, and can recur. |
+| `SILL_RECALL_MIN_QUERY_LENGTH` | `20` | Integer from 0 through 10,000. Zero removes the minimum length. The topical keyword check still applies. There is no maximum for a typed message; a prompt over 2,000 characters that nobody typed gets no recall: its context is the time header, with the `[IDENTITY]` line ahead of it when the card gives one. |
 | `SILL_RECALL_MIN_SIMILARITY` | `0.25` | Finite number from 0 through 1. Filters actual query cosine similarity in fast recall, independently of its blended score. Zero disables this filter. Hybrid recall uses its own reciprocal rank fusion scores. |
 | `SILL_RECALL_NAME_LOOKUPS` | `6` | Integer from 0 through 6. Maximum number of separate name searches per message. A full name and its surname count as two searches. Set to zero to disable them. |
 | `SILL_RECALL_QUOTED_LOOKUPS` | `4` | Integer from 0 through 4. Maximum number of quoted phrases to search for per typed message. Matches can add up to three memories beyond `SILL_RECALL_MAX_MEMORIES`. Set to zero to disable phrase searches. |
@@ -181,6 +225,68 @@ in double quotation marks. See *Names and quoted phrases* below.
 Invalid numeric values use the defaults. A failed store recall points to
 `spontaneous-recall.log` under `SILL_LOG_DIR`. The prompt continues and can
 still receive conversation results.
+
+A conversation search that is switched on and cannot run adds one line to
+the summary and one to the model's context, after the store's own failure
+line. That is: the plugin's command is gone, `node` is not found, the
+plugin's index or a folder on the way to it cannot be read, the search
+fails, or what it printed is neither a list of results nor the plugin's
+own "nothing found", whatever status the command ended with. The line
+names `sill conversations check`. The model's line also tells it not to
+open the plugin's own files to find out why: a conversation that holds
+certain strings from them is left out of the plugin's index for good.
+Every such failure goes to the log. If the plugin has no index yet (the
+file is missing or empty), the hook skips the search and says so once a
+session. It leaves no failed command on record. A plugin that is absent,
+installed for another project only or switched off adds nothing. The hook
+also stays silent when Claude Code's record or settings are ambiguous.
+`sill conversations check` names the file and says why.
+
+A failure is said once a session. A search that does not finish in its
+allowance (`SILL_RECALL_CONVERSATION_SECONDS`) is stopped, and the hook
+makes no further search in that session, so a search that does not finish
+holds up one prompt of a session and no more. The prompt that meets it is
+told that conversation search is paused for the session and why, whatever
+was said before; so a session hears of conversation search twice at most.
+A new session tries again, and a pause, like having been told, lasts
+twelve hours at most. A search that was stopped short of its allowance and
+of ten seconds, because the rest of the hook had used the time, is not
+counted as slow and pauses nothing.
+
+To keep to that, the hook writes down that a session is asking before it
+asks, and takes the note away afterwards (see `SILL_LOG_DIR` above). Three
+things follow. Where the folder cannot be written, no conversation search
+is made, and the hook says so at every prompt, because it cannot note
+that it has said so. A prompt with no session id gets no conversation
+search: nothing could remember a pause for it, or tell its own
+conversation from an earlier one; a fault that is plain before any
+search, such as a missing command, is still said, each time. And a search
+whose hook was stopped by its client leaves its note behind: from two
+minutes later the next prompt of that session pauses it and says so.
+
+What is stopped with a search is the plugin's command and whatever is
+still in the process group it leads: when the time is up, and when the
+hook is interrupted or is sent `SIGTERM` or `SIGHUP` while it waits. A
+process a command left running after it had itself ended in time is not
+stopped, and nothing is if the hook is killed outright.
+
+Each failure also replaces a small record beside the log,
+`conversation-search-hook-<client>.json` (one for Claude Code, one for
+Codex): when it happened, which kind of failure, the command, whether
+`node` was found and on what `PATH`, and which Claude Code folder and
+project the hook looked from. It never holds the message, the plugin's
+error text or anything from a conversation. `sill conversations check`
+runs in a terminal, whose `PATH` and settings are not the hook's, so it
+reads this record, field by field, to say what the hook met. A search
+that runs afterwards is noted in a file of its own
+(`conversation-search-ran-<client>.json`) with the time it came back; the
+failure counts as past when that time is later than the failure's, so a
+search that ran before a newer failure cannot hide it. There is one record
+for a client, not for a session: a second session whose search runs marks
+an earlier session's failure as past. The check also counts a failure as
+past when the plugin has since been uninstalled or switched off for the
+project that hook ran in, unless the hook had `SILL_EPISODIC_MEMORY_PATH`
+naming its command.
 
 The hook reads these settings from its process environment. Terminal
 launches of Claude Code or Codex CLI can inherit exported variables.
@@ -264,8 +370,10 @@ with the message's opening and its keywords. In Claude Code this
 second search can also use the previous exchange.
 
 A long prompt nobody typed, such as a task notification or a workflow
-report, still gets the header alone. The optional conversation search
-is asked with the first 2,000 characters of what you typed.
+report, still gets no recall. Its context is the `[TIME]` header, with
+the `[IDENTITY]` line ahead of it when the card gives one. The optional
+conversation search is asked with the first 2,000 characters of what
+you typed.
 
 The passage design was chosen by a blind rating of five candidates on
 24 long messages, all from one person. It has not been rated on anyone
@@ -406,10 +514,14 @@ the pieces in reading order.
 The assistant can read the full memory by passing the eight characters
 after `id=` to the MCP tool `recall_by_id`, or several such IDs to
 `recall_batch`. A prefix of at least eight hexadecimal digits must
-identify exactly one unarchived memory. If several match, pass more
-digits or the full UUID. If none match, check the ID. Both tools
-return the full UUID. Tools that change or link memories, including
-`forget`, `update_importance` and `connect`, require the full UUID.
+be the start of exactly one memory's ID, counting archived memories.
+If several match, the tool lists up to four full UUIDs; pass the one
+you mean. If the one memory it names is archived, the tool says so and
+gives the full UUID, and does not return it: `sill show` with that ID,
+in a terminal, prints an archived memory whole. If none match, check
+the ID. Both tools return the full UUID. Tools that change or link
+memories, including `forget`, `update_importance` and `connect`,
+require the full UUID.
 
 Inside the brackets, `stored=2026-12-26` gives the local date Sill
 stored the memory, when available. The original statement may be
@@ -540,6 +652,57 @@ second session in the same project reset the gap and the count.
   so a Codex session may get the row. If neither source can supply
   timing for a typed message, both readers get just the clock.
 
+**The `[IDENTITY]` line.** Once the identity card (`sill identity`,
+[Identity](identity.md)) holds a name or the person's name, the
+assistant's context opens with one line read from the card and from
+nothing else. Your terminal summary does not have it.
+
+| The card holds | Assistant's context, its first line |
+|---|---|
+| A name and the person | `[IDENTITY] You are Ada, the Sill instance that works with Grace. Your charter: /home/grace/notes/charter.md.` |
+| A name only | `[IDENTITY] You are Ada, a Sill instance. Your charter: /home/grace/notes/charter.md.` |
+| The person only | `[IDENTITY] You are the Sill instance that works with Grace. You have no name yet.` |
+| A name, and a charter path with no folder | `[IDENTITY] You are Ada, a Sill instance. Your charter's path is stored without its folder; 'sill identity set --charter <full path>' mends it.` |
+| Neither, or no card | no line |
+| A card that cannot be read | `[IDENTITY] The identity card at /path/to/identity.json could not be read (invalid JSON (...)).` |
+
+- The line is always the first line of the hook's context: ahead of a
+  pattern check, when there is one, and ahead of the `[TIME]` line. So a
+  client that shortens a long hook text and keeps its beginning keeps
+  the line.
+- After the line come the pattern check if there is one, the `[TIME]`
+  line and any recall, in the order they have with no card.
+- The charter sentence is left out when the card has no `charter_path`.
+- A charter path is an address, so it is printed exactly as stored,
+  spaces included, or not at all. One that is not a full path is never
+  given as one: a card christened by an earlier version's runbook holds
+  `charter.md`, which names nothing in the project a session happens to
+  be opened in, and gets the sentence in the fourth row until `sill
+  identity set --charter` is run again. One that holds a control
+  character or a line break, or runs over 400 characters, is replaced
+  by a pointer to `sill identity show`, which prints it whole.
+- The line is there whenever the hook prints anything: a two-word
+  greeting and a long prompt nobody typed included. The store is not
+  asked for it. A prompt the hook is silent for (the headless gate, a
+  `System:` prompt, an empty one) still gets nothing.
+- The line is counted against the output size below before any memory
+  is kept. It takes room like any other line, so a context already at
+  the limit keeps a memory or two fewer than it would have without it.
+- In a name, control characters and line breaks become spaces and the
+  name is cut at 80 characters.
+- A missing card is not an error. It adds no line, and a prompt in a
+  home with no card writes to the log exactly what it wrote before this
+  line existed: a greeting does not open the log at all.
+- An unreadable card is said in the line, and the hook exits 0 as
+  always. That line takes room in the same way.
+- When the hook finds a card, the log gets one entry for the prompt:
+  `Identity card: shown (<path>)`, `no name or person (<path>)` or
+  `unreadable (<path>)`, with the card's path and never a name. With no
+  card there is no entry. If a christened instance's sessions get no
+  line, or another card's line,
+  [Identity](identity.md#how-a-session-learns-who-it-is) says how that
+  comes about and what to do.
+
 **What counts as typed.** A prompt is taken as typed unless it opens
 with `<` or `System:`, or is the desktop app's request for a suggested
 reply. Three wrappers are seen through: the Claude desktop app's
@@ -566,8 +729,12 @@ of the markup avoids that.
 **Output size.** Claude Code replaces a hook's context over 10,000
 characters with a file path and a 2,000-character preview, and does
 not ask the model to open the file. The hook keeps its context under
-9,500: memories are dropped from the end, then conversations, and a
-pattern check is cut to 3,000. Only what was printed is journalled for
+9,500 UTF-16 units. A character outside the basic multilingual plane
+counts as two. A pattern check gets at most 3,000 units. The hook bounds
+the time and failure lines too, so even very long paths leave room for
+the full identity line and both warnings. To fit the remaining space it
+drops conversations past the second from the end, then memories from the
+end, then the first two conversations. Only what was printed is journalled for
 `track-reuse` and counted as shown.
 
 **The headless gate.** `claude --print` (SDK/headless) invocations
@@ -579,9 +746,10 @@ unless `SILL_INTERACTIVE=1` overrides it back on (for a front-end that
 drives `--print` on behalf of a real person). `SILL_HEADLESS_TOOL=1`
 is the opposite override, an explicit "be quiet" that always wins.
 
-**How to disable:** delete or comment out the `UserPromptSubmit`
+**How to disable:** delete the `UserPromptSubmit`
 entry that calls `spontaneous-recall.py`. The other hooks will continue
-to work; you just won't get pre-prompt context or the `[TIME]` header.
+to work; you just won't get pre-prompt context, the `[TIME]` header or
+the `[IDENTITY]` line.
 
 **Canned test** (headless gate — no DB needed):
 
@@ -590,6 +758,27 @@ printf '%s' '{"prompt": "What did we decide about the migration lane last week?"
   | SILL_DETACHED_BEAT=1 python3 plugin/hooks/spontaneous-recall.py
 echo "exit: $?"
 # -> exit: 0, no stdout — the gate fires before any DB call.
+```
+
+**Canned test** (the `[IDENTITY]` line — no DB needed). Run this from
+the checkout root. The card is made in a scratch directory, and the
+whole of it is one command: if the installed Python environment is not
+found, or the scratch directory cannot be made, nothing after that runs
+and your own card is never touched. The hook imports its dependencies
+before it reads a prompt, so it is run with the installed interpreter,
+as in the `write-recall` test below.
+
+```bash
+sill_bin_dir="$(bash -c 'source scripts/install_common.sh && sill_backend_bin_dir')" &&
+demo_dir="$(mktemp -d)" && [ -d "$demo_dir" ] && {
+  (cd backend && SILL_STATE_DIR="$demo_dir" python3 -m scripts.identity_card set --name Ada --person Grace) >/dev/null &&
+  printf '%s' '{"prompt": "hello"}' \
+    | SILL_STATE_DIR="$demo_dir" SILL_LOG_DIR="$demo_dir" "$sill_bin_dir/python" plugin/hooks/spontaneous-recall.py \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"])'
+  rm -rf "$demo_dir"
+}
+# -> [IDENTITY] You are Ada, the Sill instance that works with Grace.
+#    [TIME] Mon 2027-01-04 09:12 CST
 ```
 
 ---
@@ -775,14 +964,50 @@ never blocked:
 - **F1**: "beat N" citations. Checks the cited beat number against
   `docs/gnomon-sessions/beat-NNN-*.md` and translates legacy drift via
   `NUMBERING.md`. Useful only in the house project this hook was
-  ported from — a fresh install has no `docs/gnomon-sessions/`, so F1
-  silently no-ops.
-- **F2**: authorship patterns ("Sili said", "William wrote", "you
-  wrote", "I concluded", "your quote", "quoted William"). These
-  specific names are inherited from this hook's origin project and
-  ship as a worked example, not a portable default — open
-  `F2_PATTERNS` in the hook file and swap in the names/personas that
-  matter for your own project.
+  ported from. A fresh install has no `docs/gnomon-sessions/`, and
+  there F1 does not go quiet: no file is exactly what it warns about.
+  A memory that says "beat 27" (the word and a number of up to three
+  digits) gets `'beat 27' cited but no file beat-027-*.md exists`. It is
+  quiet only about a number that has a file of that name in
+  `SILL_BEAT_SESSIONS_DIR`.
+- **F2**: authorship patterns. Five name nobody: "you wrote", "you
+  said", "your quote", "I concluded", "I wrote". Three name the
+  instance or its person: "Ada said" and the like for the instance,
+  "Grace wrote" and the like and "quoted Grace" for the person.
+
+  The hook ships no names. It reads the two from the
+  [identity card](identity.md) each time it runs, through the reader
+  `sill identity` and the prompt hook use, and puts each in as literal
+  text where `F2_PATTERNS` in the hook file says `{instance}` (the
+  card's `name`) and `{person}` (the card's `person`). So a name with a
+  dot or a bracket in it means only itself, and a name of several words
+  is looked for whole. They are the names the `[IDENTITY]` line gives a
+  session. A name the card does not have gives no pattern: before the
+  christening only the person's patterns and the five run, and with no
+  card, or a card that cannot be read, the five run alone. Nothing
+  fails for want of a card.
+
+  One claim is counted once. When the instance's name is the end of its
+  person's (`Lee` and `Jane Lee`), or the two are the same, "Jane Lee
+  said" holds "Lee said": a match that lies inside another pattern's
+  match is not a second claim, and the longer one is reported.
+
+**What it reads.** The text about to be stored, in these forms and no
+others:
+
+- the `content` of `remember`;
+- each memory's `content` in the `memories` of `remember_batch`;
+- a shell command that contains the words `sill.py notice`: the text
+  after them, quoted or up to the first option.
+
+The matcher below starts the hook for more than that, and the hook
+reads nothing from the rest. A `remember_batch_raw` call carries its
+texts under `contents`, which is not read, so a raw batch is not
+checked. A shell command that stores through the console script (`sill
+notice "..."`) does not contain `sill.py notice` and is not checked.
+Text shorter than 20 characters is not checked either: "Grace said
+yes." passes here, though the reply rule `authorship-attribution`
+(under *response-patterns*) flags the same words in a reply.
 
 **When it fires:** `PreToolUse` matching
 `mcp__sill__(remember|remember_batch|remember_batch_raw)|Bash|exec|exec_command|shell|shell_command`
@@ -795,17 +1020,28 @@ tool names; see `_harness.py` for the full harness-normalization mapping).
   files for the F1 check.
 - `SILL_BEAT_SESSIONS_DIR` (default `<root>/docs/gnomon-sessions`).
 - `SILL_LOG_DIR` (default `/tmp`).
+- `SILL_STATE_DIR`, then `XDG_STATE_HOME` — where the identity card is
+  looked for (default `~/.local/state/sill/identity.json`), by the same
+  rule as `sill identity`.
 
 **How to disable:** remove the `PreToolUse` entry whose command is
-`attribution-check.py`. If you only want the F2 (authorship) check,
-leave it on — F1 silently skips when the sessions dir is missing.
+`attribution-check.py`. There is no switch for F1 alone: with no
+sessions directory it warns about each "beat N" it reads, as above.
 
-**Canned test:**
+**Canned test.** Run this from the checkout root. The card is made in a
+scratch directory, and the whole of it is one command: if the scratch
+directory cannot be made, nothing after that runs and your own card is
+never touched.
 
 ```bash
-printf '%s' '{"tool_name": "mcp__sill__remember", "tool_input": {"content": "William said the deploy window closes Friday, so you wrote the runbook update."}}' \
-  | python3 plugin/hooks/attribution-check.py
+demo_dir="$(mktemp -d)" && [ -d "$demo_dir" ] && {
+  (cd backend && SILL_STATE_DIR="$demo_dir" python3 -m scripts.identity_card set --name Ada --person Grace) >/dev/null
+  printf '%s' '{"tool_name": "mcp__sill__remember", "tool_input": {"content": "Grace said the deploy window closes Friday, so you wrote the runbook update."}}' \
+    | SILL_STATE_DIR="$demo_dir" SILL_LOG_DIR="$demo_dir" python3 plugin/hooks/attribution-check.py
+  rm -rf "$demo_dir"
+}
 # -> {"systemMessage": "[attribution-check] 2 attribution claim(s)", ...}, exit 0.
+#    Leave out the line that sets the card and there is no card: 1 claim, "you wrote".
 ```
 
 ---
@@ -870,13 +1106,19 @@ printf '%s' '{"prompt": "Are you sure that is right?"}' \
 **What it does:** On Stop, scans the response against a directory of
 markdown rule files (YAML-ish frontmatter + regex `patterns`; comment
 lines inside the frontmatter are tolerated and no longer reset a list
-mid-parse). Two checks run outside the rule-file mechanism: a
+mid-parse). Two checks run outside the rule-file mechanism: one for a
+reply that says it will store something and stores nothing, and a
 local-model insight detector that can auto-store a genuinely novel
 insight via `sill notice` (off by default, see `SILL_INSIGHT_DETECT`),
 guarded by a fail-closed home-project gate and deliberate-mint
 suppression so that auto-store never duplicates something you already
-stored yourself. Matches log to
-`{SILL_LOG_DIR}/response-patterns-data.jsonl`; warnings also carry
+stored yourself. Both run whenever the rules directory holds an enabled
+rule with a pattern in it, whether or not that pattern could be filled
+in with a name (see *Rule files*). With no such rule the hook stops
+before them, as it always has. Matches log to
+`{SILL_LOG_DIR}/response-patterns-data.jsonl` (the rule, the words it
+matched, the first 200 characters of the reply, the session id and the
+working directory); warnings also carry
 forward to the *next* prompt via a per-session sidecar — a Stop hook
 fires after the reply is already on screen, so this is the earliest it
 can actually warn you — which `spontaneous-recall.py` reads and
@@ -887,13 +1129,31 @@ The shipped rule set (`plugin/response-patterns/`):
 | File                         | What it catches |
 |-------------------------------|-----------------|
 | `agreement.md`                | Agreement phrases without (separate) verification |
-| `authorship-attribution.md`   | Authorship/quotation claims in outgoing prose ("you wrote", "I concluded", …) |
+| `authorship-attribution.md`   | Authorship/quotation claims in outgoing prose ("you wrote", "I concluded", …, and "Ada said", "quoted Grace" for the two names on the identity card) |
 | `block-hedge.md`              | Ned Block-style P/A disclaimers performed as a verbal tic |
 | `hedging.md`                  | "hard to say", "may never know", … — stopped-thinking phrases |
 | `meta-deflection.md`          | "great question", "many perspectives", … — stalling |
 | `noted-without-noting.md`     | "I should store this" without actually storing |
 | `state-language.md`           | Borrowed embodied-state phrases ("attention fading", …) |
 | `storage-deference.md`        | Asking permission to store instead of storing |
+
+**The two names.** `authorship-attribution.md` looks in a reply for
+"Ada said" and "quoted Grace", the sentences `attribution-check` looks
+for in what is stored, and like it ships no names. Its patterns say
+`{instance}` and `{person}` where a name goes, and the hook fills them
+in from the [identity card](identity.md) when it loads the rules: see
+*Rule files* below. A name the card does not have leaves that pattern
+out. With no card, or a card that cannot be read, the patterns that
+name nobody ("you wrote", "your draft", "I concluded") are the ones
+that run, and nothing fails.
+
+The two are not one check run twice. This rule reads every reply,
+however short, and reports one match: that of the first pattern in the
+file to find one, or the longer match when that one lies inside another
+name pattern's ("lee said" inside "jane lee said"). `attribution-check`
+reads only what is about to be stored, and not all of that (see *What
+it reads* in its section), skips text under 20 characters, and lists
+every claim it finds.
 
 **When it fires:** `Stop`. Timeout: 45s.
 
@@ -944,6 +1204,10 @@ harnesses. Pinned by
 - `SILL_PLUGIN_DIR` (default `parent of hooks dir`).
 - `SILL_RESPONSE_PATTERNS_DIR` (default `<plugin>/response-patterns`).
 - `SILL_LOG_DIR` (default `/tmp`).
+- `SILL_STATE_DIR`, then `XDG_STATE_HOME` — where the identity card is
+  looked for when a rule asks for a name (default
+  `~/.local/state/sill/identity.json`), by the same rule as `sill
+  identity`.
 - `SILL_HOME_PROJECT` (default unset — see the gate above).
 - `SILL_SPEAKER_SELF` (default `instance`) — the `--speaker` value an
   auto-store is tagged with; rename it when you christen the instance.
@@ -1335,6 +1599,35 @@ annotate a regex) are skipped before frontmatter parsing looks for
 `key: value` or list-item lines, so a comment containing a colon no
 longer resets an in-progress pattern list.
 
+A pattern can ask for one of the two names on the
+[identity card](identity.md) without naming anyone:
+
+| Placeholder | Filled in with |
+|---|---|
+| `{instance}` | the name the instance was given (the card's `name`) |
+| `{person}` | what its person is called (the card's `person`) |
+
+```yaml
+patterns:
+  - "(?<!\w){person}\s+(wrote|said)\b"
+  - "\bquoted\s+{person}(?!\w)"
+```
+
+The hook fills each in when it loads the rules, as literal text: `A.I.`
+matches `A.I.` and not `AxIy`, and a name of several words matches
+across any white space between them. The reply is searched in lower
+case, and so is the name. Write the word boundaries yourself, as
+above: `\b` does not work beside a name that begins or ends with
+punctuation. A pattern that asks for a name the card does not have is
+left out, and a rule left with no pattern is not loaded. So with no
+card, or a card that cannot be read, a rule's other patterns still run
+and nothing fails. A rule left out this way is left out alone: every
+other rule runs, and so do the hook's own two checks. When the match of
+one name pattern lies inside another's, as "lee said" does inside "jane
+lee said" for an instance called Lee that works with Jane Lee, the
+longer match is the one reported. `{matched}` belongs to the message
+body, not to a pattern.
+
 To add your own: drop a new `<name>.md` into the directory, or point
 `SILL_RESPONSE_PATTERNS_DIR` at your own directory and copy the
 shipped rules over selectively. See `docs/extending.md` for the
@@ -1345,19 +1638,24 @@ full pattern.
 ## Adding hooks to a project
 
 When you ran `./install.sh --scope project --hooks-for /path/to/project`
-(`--scope project` is the default), the installer wrote two files:
+(`--scope project` is the default), the installer wrote one file for each
+client it was run for:
 
 - `/path/to/project/.codex/hooks.json` — full Codex hook config,
-  rendered from `plugin/codex.hooks.json.template`, but **only if
-  that file didn't already exist.** If it existed, install.sh left it
-  untouched and printed a note to that effect. Re-running
-  `install.sh --hooks-for` later (e.g. after upgrading to a Sill
-  version with new hooks) will **not** pick up anything new on the
-  Codex side — `install.sh` deliberately only does first wiring. Use
+  rendered from `plugin/codex.hooks.json.template`. If the file already
+  exists and holds none of Sill's hooks, install.sh adds them and keeps
+  everything else in it as it is. If it holds Sill hooks from an earlier
+  install that differ, install.sh leaves it untouched and says so, at
+  the step and again in its closing lines: Codex asks for a changed
+  hook to be trusted again, so `install.sh` deliberately only does
+  first wiring. Use
   `./upgrade.sh --hooks-for /path/to/project --hooks-only` instead: it
   diffs the existing file against the current template and, if they
   differ, prints the diff and asks for `--force-hooks` before
   overwriting anything. See the Upgrading section in `README.md`.
+  This file is not written when Codex's home file already holds all of
+  Sill's hooks: with both, Codex lists every hook twice. It is never
+  written through a link that leads out of the project.
 - `/path/to/project/.claude/settings.local.json` — merged into any
   existing `hooks` block, idempotently: existing entries are
   preserved and Sill's own are deduplicated by comparing each entry's
@@ -1365,13 +1663,36 @@ When you ran `./install.sh --scope project --hooks-for /path/to/project`
   later `install.sh --hooks-for` re-run (and `upgrade.sh --hooks-for`
   does the same merge).
 
+If a project's hook file and the client's home hook file lead to the
+same file, Sill leaves it alone on a project install or upgrade. This can
+happen even before the file exists, for example when the home file is a
+link into the project or `CODEX_HOME` is the project's own `.codex`.
+Changes there would reach every project. Give the two files separate
+locations before wiring hooks just for this project.
+
 `--scope home` (`./install.sh --scope home`) is the other option:
 hooks go into `~/.claude/settings.json` and `~/.codex/hooks.json`
 (`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set, the directory Codex
 reads) instead of a per-project file, plus an ambient instructions file at
 `~/.claude/CLAUDE.md`, so every session in every directory carries the
 Sill background instead of just wired projects. See `README.md`'s
-"Install scope" section for the tradeoff.
+"Hooks for Claude Code and Codex" section for the tradeoff. The two
+options are not combined: `install.sh` stops when given both.
+
+Either way the files are written only for the clients the install
+selected (`--client claude-code`, `--client codex`, or the CLIs found on
+`PATH`), and `./verify.sh` reads them back: which Sill hooks are
+registered and under which event, whether each command's interpreter,
+script and settings file exist, and how many Codex has no approval on
+record for. It runs nothing that a hook file says. It starts each
+registered hook script of this checkout itself, once, on a made-up event
+and in an environment of its own, so that nothing a hook writes reaches
+your log folder or the store; that shows the script ends cleanly, and
+not that a client runs the hook. It always reads the home files. It reads
+a project's files only when the project is named:
+`./verify.sh --hooks-for <project>`. For each project you name it checks
+conversation search there too and reports a project switch that turns off
+the home hooks. Only entries of type `command` count as Sill hooks.
 
 Some hooks (`track-verification`, `check-agreement`,
 `check-corrections`, `precompact-snapshot`, `goodnight-checkpoint`)

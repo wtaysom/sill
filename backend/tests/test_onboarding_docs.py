@@ -17,6 +17,7 @@ catch on its own:
 """
 
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -33,7 +34,9 @@ PHASE_DOCS = [
     "docs/onboarding/03-first-beats.md",
     "docs/onboarding/04-seeded-fault-drill.md",
     "docs/onboarding/05-christening.md",
+    "docs/onboarding/first-evening.md",
     "onboarding/charter-prompts.md",
+    "onboarding/first-reading.md",
     "onboarding/to-the-one-who-wakes-here.md",
 ]
 
@@ -192,7 +195,11 @@ def test_installer_banner_guides_first_memory_before_optional_setup():
     )
     next_steps, optional = result.stdout.lower().split("optional follow-ups", 1)
     assert all(term in next_steps for term in ("restart", "permission", "remember", "recall"))
-    assert all(term in optional for term in ("identity", "charter", "schedul"))
+    # The first reading, in which the instance gets its name, is the next step and not an option.
+    assert "onboarding/first-reading.md" in next_steps and "settle its name" in next_steps
+    assert next_steps.index("recall") < next_steps.index("first reading")
+    assert all(term in optional for term in ("backfill", "schedul"))
+    assert "first reading" not in optional and "identity" not in optional
 
 
 def test_readme_puts_permissions_before_first_beats():
@@ -285,6 +292,29 @@ def test_christening_does_the_cadence_arithmetic():
 def test_christening_names_the_human_as_the_one_who_names_it():
     text = read("docs/onboarding/05-christening.md").lower()
     assert "the software is sill" in text
+
+
+def naming_section(text: str) -> str:
+    """The christening page's section on the name, on one line and in lower case."""
+    assert "\n## The naming\n" in text, "the christening page has no section headed 'The naming'"
+    return " ".join(text.split("\n## The naming\n", 1)[1].split("\n## ", 1)[0].split()).lower()
+
+
+def test_christening_gives_the_person_the_last_word_on_the_name():
+    """The instance proposes and the person decides. Said in as many words, in the section on the
+    name: a page that gave the last word to the instance read just as smoothly, and the test above,
+    which looks only for a sentence about the software, let it through."""
+    naming = naming_section(read("docs/onboarding/05-christening.md"))
+    assert "the last word is yours" in naming
+    assert not re.search(r"the last word is (?!yours\b)", naming), "the last word is given to someone else as well"
+
+
+def test_the_check_on_the_last_word_sees_it_given_away():
+    page = read("docs/onboarding/05-christening.md")
+    assert "The last word is\nyours." in page or "The last word is yours." in page
+    for given_away in ("its", "the instance's"):
+        changed = re.sub(r"The last word is\s+yours\.", f"The last word is {given_away}.", page)
+        assert changed != page and "the last word is yours" not in naming_section(changed)
 
 
 def test_charter_prompts_are_open_ended_not_fields():
@@ -431,6 +461,91 @@ def test_every_fenced_command_names_a_real_script_or_binary(rel):
                     assert (ROOT / tok).exists(), (
                         f"{rel}: command names '{tok}', which does not exist — line: {line}"
                     )
+
+
+# --- every identity command a page gives is one the command accepts ----------
+
+# Wider than PHASE_DOCS: the pages that document the card are checked too.
+IDENTITY_COMMAND_DOCS = sorted({*PHASE_DOCS, "README.md", "docs/identity.md", "docs/hooks.md"})
+
+
+def identity_commands(text: str) -> list[list[str]]:
+    """What follows `sill identity` (or `python3 -m scripts.identity_card`) in each
+    command of a page's bash fences, word by word: a quoted value whole (an empty
+    one included), an output redirection and a subshell's closing bracket left off.
+    A placeholder in angle brackets is taken as the word it stands for."""
+    found = []
+    for line in iter_command_lines(text):
+        line = re.sub(r"\s+#(?!\{).*$", "", line)
+        for segment in split_outside_quotes(line):
+            try:
+                words = shlex.split(segment)
+            except ValueError:
+                continue
+            while words and (re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]) or words[0] in ("(", "{")):
+                words = words[1:]
+            if words[:2] == ["sill", "identity"]:
+                args = words[2:]
+            elif words[:3] == ["python3", "-m", "scripts.identity_card"]:
+                args = words[3:]
+            else:
+                continue
+            kept = []
+            for word in args:
+                if re.match(r"\d*>", word) or word == ")":
+                    continue
+                kept.append(word[:-1] if word.endswith(")") and "(" not in word else word)
+            found.append(kept)
+    return found
+
+
+def refused(args: list[str]) -> bool:
+    """Whether `sill identity` would stop at its own usage message for these arguments."""
+    from scripts import identity_card
+
+    try:
+        identity_card.build_parser().parse_args(args)
+    except SystemExit as stop:
+        return stop.code != 0       # --help exits 0
+    return False
+
+
+@pytest.mark.parametrize("rel", IDENTITY_COMMAND_DOCS)
+def test_every_identity_command_a_page_gives_is_one_the_command_accepts(rel, capsys):
+    """A flag that does not exist stops the reader at an error in the middle of a ceremony, and on
+    the first-reading page the reader is an instance that was told to run it."""
+    for args in identity_commands(read(rel)):
+        assert not refused(args), f"{rel}: `sill identity {' '.join(args)}` is not a command: {capsys.readouterr().err}"
+
+
+def test_the_first_reading_records_what_to_call_the_person_with_a_flag_that_exists(capsys):
+    text = read("onboarding/first-reading.md")
+    commands = identity_commands(text)
+    assert any(args[:2] == ["set", "--person"] and len(args) == 3 for args in commands), (
+        "the first reading no longer gives the command that records what the person wants to be called")
+    misspelt = identity_commands(text.replace("--person", "--persno"))
+    assert misspelt and all(refused(args) for args in misspelt), "a misspelt flag would not be caught"
+    capsys.readouterr()
+
+
+def test_identity_commands_are_read_out_of_the_shapes_the_pages_use():
+    text = "\n".join([
+        "```bash",
+        'sill identity set --name "the name you settled on" --charter "$PWD/charter.md"',
+        "sill identity init   # run again",
+        'SILL_STATE_DIR="$demo_dir" sill identity set --name Ada; echo "exit=$?"',
+        '(cd backend && SILL_STATE_DIR="$demo_dir" python3 -m scripts.identity_card set --name Ada --person Grace) >/dev/null',
+        "sill identity show | head -1",
+        'sill identity set --name "" --person "<what they said>" 2>&1',
+        "```",
+        "```text",
+        "sill identity set --nonsense",
+        "```",
+    ])
+    assert identity_commands(text) == [
+        ["set", "--name", "the name you settled on", "--charter", "$PWD/charter.md"], ["init"],
+        ["set", "--name", "Ada"], ["set", "--name", "Ada", "--person", "Grace"], ["show"],
+        ["set", "--name", "", "--person", "<what they said>"]]
 
 
 # --- clean-machine interpreter guard -----------------------------------------

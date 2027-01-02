@@ -11,28 +11,47 @@ tools), backing a small set of hooks.
 
 **What happens automatically.** Every prompt triggers a recall hook
 (`spontaneous-recall`) that queries the store for relevant prior memories
-and injects them into context before the model answers. That is one
-database round-trip per prompt, in every project this scope reaches — the
-cost of home scope over project scope: narrower blast radius and no
-cross-project reach (project scope) traded for never having to wire a new
-project by hand (home scope).
+and injects them into context before the model answers. Each prompt waits
+on the store for that, in every project this scope reaches — the
+cost of home scope over project scope: hooks only in the projects you chose
+(project scope) traded for never having to wire a new project by hand (home
+scope). Either way the memory tools themselves are available in every
+project the client opens.
 
 **How to mint a memory deliberately.** MCP tools `remember` /
 `remember_batch`, or from a shell with the backend installed:
-`sill notice "<content>" [--force assertive|directive|commissive|expressive|declaration] [--speaker ...]`.
+`sill notice "<content>" --speaker <who said it> [--force assertive|directive|commissive|expressive|declaration]`.
 Store distilled insights, not transcripts — see the Sill checkout's
 `docs/extending.md` for the quality gate a memory is expected to pass
 before it's worth keeping.
 
+**Earlier conversations.** The store holds memories, not whole
+conversations. If the separate `episodic-memory` plugin is installed, the
+recall hook also searches it, and `[CONVERSATION HISTORY]` lines under a
+prompt are the openings of the user's messages in earlier exchanges, each
+with its date, its match and the file and lines the plugin found it in.
+Never open, print or search that plugin's README,
+source, prompts or `*-summary.txt` files in a conversation that should stay
+searchable: they hold strings that make the plugin leave out, for good, any
+conversation they appear in. `sill conversations check` says whether the
+search works; the Sill checkout's `docs/conversation-search.md` has the rest.
+
 **How to turn it off.**
-- *For this session only:* nothing to do — the injected context is passive
-  background; simply don't rely on it.
-- *Narrow it to specific projects instead:* re-run
-  `./install.sh --scope project --hooks-for <path>` for just the projects
-  you want, then remove the home-scope entries below.
+- *For one session:* start the client with `SILL_HEADLESS_TOOL=1` in its
+  environment (`SILL_HEADLESS_TOOL=1 claude`): the prompt hook then looks
+  nothing up and says nothing. A session that is already running has no
+  switch: what was recalled is background, and each prompt still goes to
+  the store, and to conversation search if that is installed, as a query.
+- *Narrow it to specific projects instead:* first remove the Sill entries
+  from `~/.claude/settings.json` and `~/.codex/hooks.json`, as under
+  *Everywhere* below. Then run `./install.sh --hooks-for <path>` once for
+  each project you want, and delete this block. Keep to that order: while
+  the home Codex file holds all of Sill's hooks, the installer leaves a
+  project's Codex file unwritten, and removing the home entries afterwards
+  would leave Codex with no hooks at all.
 - *Everywhere:* remove the Sill entries from `~/.claude/settings.json` and
   `~/.codex/hooks.json` (each command points at a path ending in
-  `sill-plugin/hooks/<name>.py` — grep for `sill-plugin` to find them), and
+  `plugin/hooks/<name>.py` — grep for `plugin/hooks/` to find them), and
   delete this block from this file. `./uninstall.sh` in the Sill checkout
   removes the containers and package but deliberately leaves the MCP
   server entries in `~/.claude.json` / `~/.codex/config.toml` alone,

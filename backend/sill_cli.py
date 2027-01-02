@@ -10,7 +10,11 @@ Subcommands wired so far:
   sill connect <client>     Register this instance with a local MCP client.
   sill verify               Run the standard smoke-check suite
                             (wired in a later task)
-  sill show <memory-id>     Read full content and record explicit use.
+  sill show <memory-id>     Read full content. Takes a full UUID or a short
+                            id. Asks the store to record an explicit use of
+                            an active memory, and prints it whether or not
+                            that is recorded; prints an archived memory too,
+                            marked archived.
   sill notice ...           Store one deliberate memory (the mint path);
                             delegates to sill.py's own parser so this
                             subcommand's argv shape lives in exactly one
@@ -27,6 +31,15 @@ Subcommands wired so far:
                             backend/scripts/backfill_scan.py and
                             docs/onboarding/02-backfill.md. Run
                             'sill backfill --help'.
+  sill conversations check|sync
+                            Search over whole past conversations, through
+                            the separate episodic-memory plugin. 'check'
+                            says whether it can work here and how to mend
+                            what is wrong; 'sync' makes today's
+                            conversations searchable now. See
+                            backend/scripts/conversation_check.py and
+                            docs/conversation-search.md. Run
+                            'sill conversations --help'.
 """
 
 from __future__ import annotations
@@ -98,12 +111,44 @@ def _cmd_notice(args: argparse.Namespace, extra: list[str]) -> int:
     return sill.main(["notice", *extra])
 
 
+def _memory_id(text: str) -> str:
+    """The id `sill show` was given, refused here if it is neither a whole id nor the start of one.
+
+    Read as the memory server reads an id, before anything is opened.
+    Python's own UUID() repairs some mistyped ids into the ids of other
+    memories, so it is not the reader.
+    """
+    from cognitive_memory_api import invalid_refusal, prefix_bounds, whole_uuid
+
+    given = text.strip()
+    if whole_uuid(given) is None and prefix_bounds(given) is None:
+        raise argparse.ArgumentTypeError(str(invalid_refusal(text)))
+    return given
+
+
+def _archived_line(memory) -> str:
+    """What `sill show` prints above an archived memory: that it is archived, since when, and why.
+
+    Always one line, so the memory's own text starts on the second: a reason
+    is quoted as Python quotes a string, with any line break written out.
+    """
+    reason = memory.archive_reason
+    why = f"reason: {reason!r}" if reason and reason.strip() else "no reason recorded"
+    since = memory.archived_at.isoformat(sep=" ", timespec="seconds")
+    return f"Memory {memory.id} is archived (since {since}; {why}). Its text:"
+
+
 def _cmd_show(args: argparse.Namespace, _extra: list[str]) -> int:
-    """Explicit by-ID use through the same API as MCP; print lossless content."""
+    """Explicit by-ID use through the same API as MCP; print lossless content.
+
+    An archived memory is printed whole too, under a line that says it is
+    archived. The fetch returns only active memories, so an archived one is
+    read by a statement of its own, and reading it is not counted as a use.
+    """
     import asyncio
     import os
     from contextlib import nullcontext
-    from cognitive_memory_api import CognitiveMemory
+    from cognitive_memory_api import CognitiveMemory, IdRefused
     from instance_config import instance_dsn, load_instance_env
     from sill_mcp_server import _without_pg_environment
 
@@ -111,16 +156,31 @@ def _cmd_show(args: argparse.Namespace, _extra: list[str]) -> int:
     async def show(dsn):
         async with CognitiveMemory.connect(dsn, min_size=1, max_size=1,
                                            timeout=5, command_timeout=10) as client:
-            return await client.recall_by_id(args.memory_id)
+            # A short id may name an archived memory here, which the fetch tools would refuse.
+            memory_id = await client.resolve_recall_id(args.memory_id, archived_too=True)
+            memory = await client.recall_by_id(memory_id)
+            archived = None if memory is not None else await client.archived_memory(memory_id)
+            # Found neither way: no memory has the id, or its state changed between the two questions.
+            state = None if memory is not None or archived is not None else await client.memory_state(memory_id)
+            return memory_id, memory, archived, state
     try:
         dsn = instance_dsn(load_instance_env(Path(selected))) if selected is not None else instance_dsn(dict(os.environ))
         with _without_pg_environment() if selected is not None else nullcontext():
-            memory = asyncio.run(show(dsn))
+            memory_id, memory, archived, state = asyncio.run(show(dsn))
+        if archived is not None:
+            print(_archived_line(archived))
+            print(archived.content)
+            return 0
         if memory is None:
-            print("sill show: memory not found", file=sys.stderr)
+            print("sill show: memory not found" if state is None else
+                  f"sill show: memory {memory_id} changed while it was being read; try again", file=sys.stderr)
             return 1
         print(memory.content)
         return 0
+    except IdRefused as exc:
+        # A short id that no memory has, or that several share: the refusal is the whole account.
+        print(f"sill show: {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:
         print(f"sill show: request failed ({type(exc).__name__})", file=sys.stderr)
         return 1
@@ -140,6 +200,14 @@ def _cmd_backfill(args: argparse.Namespace, extra: list[str]) -> int:
     from scripts.backfill_scan import main as _backfill_main
 
     return _backfill_main(extra)
+
+
+def _cmd_conversations(args: argparse.Namespace, extra: list[str]) -> int:
+    """Delegate to conversation_check's own parser so 'sill conversations ...'
+    and 'python -m scripts.conversation_check ...' accept identical argv."""
+    from scripts.conversation_check import main as _conversations_main
+
+    return _conversations_main(extra)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -176,9 +244,18 @@ def build_parser() -> argparse.ArgumentParser:
     connect.add_argument("--pending-env-file", action="store_true", help=argparse.SUPPRESS)
     connect.set_defaults(func=_cmd_connect)
 
-    from uuid import UUID
-    show = sub.add_parser("show", help="Read a memory by ID and record explicit use")
-    show.add_argument("memory_id", type=UUID)
+    show = sub.add_parser(
+        "show",
+        help="Read a memory by ID, asking the store to record an explicit use of an active one; an archived one "
+             "is printed too, marked archived",
+        description="Print one memory whole. Reading an active memory asks the store to record an explicit use, "
+                    "and the memory is printed whether or not that is recorded. An archived memory is printed "
+                    "too, under a first line that says it is archived, since when, and the reason if one was "
+                    "recorded; reading it is not recorded.",
+    )
+    show.add_argument("memory_id", type=_memory_id,
+                      help="A full UUID, or a short id: at least 8 hexadecimal digits from the start of one, "
+                           "shared with no other memory, archived or not")
     show.add_argument("--env-file", type=Path, help="Absolute path to the instance dotenv file")
     show.set_defaults(func=_cmd_show)
 
@@ -225,6 +302,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backfill.set_defaults(func=_cmd_backfill)
 
+    # conversations — the check (and sync) for conversation search through the
+    # episodic-memory plugin. Same passthrough shape as backfill above: the
+    # argv shape lives in conversation_check.build_parser alone.
+    conversations = sub.add_parser(
+        "conversations",
+        help="Check or sync search over past conversations. See 'sill conversations --help'.",
+        add_help=False,
+    )
+    conversations.set_defaults(func=_cmd_conversations)
+
     return parser
 
 
@@ -234,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
 # point. Every other subcommand declares its own arguments the normal way,
 # so leftover `extra` there really is unrecognized input and must be
 # rejected the way parse_args() would reject it directly.
-PASSTHROUGH_COMMANDS = frozenset({"notice", "identity", "backfill"})
+PASSTHROUGH_COMMANDS = frozenset({"notice", "identity", "backfill", "conversations"})
 
 
 def main(argv: Sequence[str] | None = None) -> int:

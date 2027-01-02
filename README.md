@@ -34,6 +34,11 @@ If you already use Sill, go to [Upgrading](#upgrading).
 
 ## Install
 
+If you use Claude Code and Codex from a terminal,
+[The first evening](docs/onboarding/first-evening.md) is one page that goes
+from here to an instance that has read some of your work and has a name,
+in order. The rest of this section is the reference for every client.
+
 ```bash
 git clone https://github.com/wtaysom/sill.git
 cd sill
@@ -52,6 +57,33 @@ Choose the client with `--client`:
 Repeat the flag to connect more than one. If you leave it out, the
 installer connects the Claude Code and Codex CLIs it finds.
 
+For Claude Code and Codex together, with hooks in every project. Run it
+once, from the `sill` folder:
+
+```bash
+./install.sh --client claude-code --client codex --scope home
+./verify.sh
+```
+
+Between the two commands, open Codex, type `/hooks` and trust the Sill
+hooks. Until you do, `./verify.sh` ends by saying that the hooks still need
+something from you, in place of `All checks passed.`
+
+`--scope home` adds Sill's [hooks](#hooks-for-claude-code-and-codex) for
+every project at once, so that each prompt arrives with the memories that
+bear on it. The cost is that every prompt in every project waits for the
+recall hook before the model answers. Without it the two clients get the
+memory tools and no hooks. The memory tools reach the one store from any
+project either way.
+
+The installer's last lines say, for each client, whether the memory server
+is registered, whether the hooks are wired and in which file, and the
+command that wires them when they are not. Any command they give keeps
+what you chose: the same clients, the same scope or project, and
+`--no-seed` if you used it. Codex runs a new or changed hook only after you
+approve it. Open Codex, type `/hooks` and trust the Sill hooks (in the
+desktop app: Review hooks, or Settings > Hooks).
+
 The first install builds the database image and downloads about 1.2 GB of
 model weights, so how long it takes depends mostly on your connection. The
 installer prints the state of each service while it waits, for up to 30
@@ -59,7 +91,24 @@ minutes. If the wait ends before the download does, run the same command
 again. The installer also stores 22 starter memories about working method;
 add `--no-seed` to skip them.
 
-`./verify.sh` runs six checks and ends with `All checks passed.`
+`./verify.sh` runs six checks and ends with `All checks passed.` One of
+them reads the hook files of Claude Code and Codex. It says which of Sill's
+hooks are registered, and whether the interpreter, the script and the
+settings file each command names are there. It runs nothing that a hook
+file says. It then starts each registered hook script itself, once, on a
+made-up event, with everything the script writes sent to a temporary
+folder, and says whether the script ended cleanly. That does not show that
+a client runs the hook. The same check ends by running `sill conversations
+check`, for the optional
+[search over your earlier conversations](docs/conversation-search.md).
+
+Some things are left for you to do and are not failed checks: a connected
+Claude Code or Codex has no hooks, Codex has no approval on record for
+them yet, or the plugin that searches conversations is installed and its
+search does not work. `./verify.sh` then still exits with status 0, lists
+what is left under `TO DO`, and ends with a line that says so in place of
+`All checks passed.` Where that plugin is simply not installed, one line
+says so and nothing is left to do.
 
 Then quit and reopen your client so that it loads the new tools. The
 [client setup guide](docs/desktop-clients.md) covers each client's
@@ -87,8 +136,13 @@ Check that a memory survives into a new conversation.
 The content and the UUID should match. If the assistant answers without
 using Sill, select the Sill server in that client and ask again. The
 [first-use runbook](docs/onboarding/README.md) has the diagnostics for
-each step, and the optional steps that follow: an identity and charter for
-the instance, a backfill from earlier conversations, and scheduled work.
+each step, and the steps that follow: a first reading, in which the
+instance reads some of your work and offers names for itself; your charter
+for it; the naming; a backfill that copies earlier conversations; and
+scheduled work. [The first evening](docs/onboarding/first-evening.md) puts
+the first of these in order for Claude Code and Codex.
+Searching earlier conversations is a separate, optional step:
+[Searching your earlier conversations](docs/conversation-search.md).
 
 After that, use it in ordinary language. Ask the assistant to recall what
 it knows at the start of a task. Ask it to remember a decision when you
@@ -104,12 +158,16 @@ record when a memory replaces an older one.
 To read a whole memory, your assistant can give `recall_by_id` the
 short `id=` from a prompt's recall block. It can fetch several at once
 with `recall_batch`. Both accept a full UUID or at least eight hexadecimal
-digits from the start of one, provided they identify a single unarchived
-memory. Both return full UUIDs. Tools that change or link memories,
+digits from the start of one, provided no other memory's ID, archived or
+not, starts with the same digits. Both return full UUIDs. Neither returns
+an archived memory: given the ID of one, they say it is archived, give its
+full UUID and say how to read it. Tools that change or link memories,
 including `forget`, `update_importance` and `connect`, require full UUIDs.
 
-In Claude Desktop the assistant uses these tools when you ask, or when it
-judges that a memory is relevant. In Claude Code and Codex CLI you can add
+In Claude Desktop no memory reaches the assistant unless it looks. Sill
+asks it to look once before the first piece of work on your own material in
+a conversation, and to store what a later conversation will need when you
+settle it: a decision, a standing preference. You can always ask for either. In Claude Code and Codex CLI you can add
 [hooks](#hooks-for-claude-code-and-codex) that recall on every prompt and
 check what gets written.
 
@@ -117,11 +175,15 @@ You can also work from a terminal:
 
 ```bash
 sill notice --help    # store one memory deliberately
-sill show <memory-id> # read a memory by its full UUID
+sill show <memory-id> # read one memory whole, by full UUID or short ID
 ```
 
 `sill notice` requires `--speaker`, because a memory with no speaker cannot
 later be told apart from anyone else's.
+
+`sill show` takes the same IDs as `recall_by_id`. It prints an archived
+memory too, under a first line that says it is archived, since when, and
+the reason if one was recorded.
 
 If the shell answers `command not found`, the folder the commands were
 installed in is not on your `PATH`. Without pipx that folder is
@@ -266,6 +328,18 @@ shows `msg #2 this session · 7h 14m since your last message.` The
 assistant sees the same count and gap as `typed user message #2 this
 session · 7h 14m since the previous typed message.`
 
+Once your instance has an [identity card](docs/identity.md) with a name
+or your name in it, the assistant's context opens with one more line,
+ahead of the `[TIME]` line, such as `[IDENTITY] You are Ada, the Sill
+instance that works with Grace. Your charter: /home/grace/notes/charter.md.`
+It is read from the card at every prompt, so every session that Sill's
+hooks reach is told whatever of these the card holds: its name, what to
+call you, where its charter is.
+Which sessions those are is the choice further down: one project, or
+every project. Your terminal summary does not show it. To see that a
+session has it, ask the assistant who it is; `sill identity show` prints
+the card the line is read from.
+
 Your summary shows relative ages. The assistant sees the local date
 Sill stored each memory (`stored=2026-12-26`), when available.
 `on="..."` quotes the part of a long message, name or phrase that
@@ -283,13 +357,22 @@ part first and found nothing.
 You choose where they apply:
 
 ```bash
-./install.sh --hooks-for /path/to/project   # that project only (default)
-./install.sh --scope home                   # every project
+./install.sh --client claude-code --client codex --scope home                  # every project
+./install.sh --client claude-code --client codex --hooks-for /path/to/project  # that project only
 ```
+
+Hooks are wired for the clients you name with `--client`. If you leave it
+out, they are wired for the Claude Code and Codex CLIs the installer finds.
+With neither flag no hooks are wired, and the installer's last lines say so.
 
 With `--hooks-for`, hooks go into that project's
 `.claude/settings.local.json` and `.codex/hooks.json`. Other projects are
-untouched, and each new project needs its own run.
+untouched, and each new project needs its own run. Both files hold paths
+on your machine, so keep them out of version control. The Sill server
+itself is registered for each connected client as a whole, so that client's
+sessions in any project still have the memory tools, and Sill's
+instructions ask the assistant to use them there too. Only the hooks are
+per project.
 
 With `--scope home`, hooks go into `~/.claude/settings.json` and
 `~/.codex/hooks.json`, and a short instructions block is added to
@@ -299,9 +382,45 @@ the `config.toml` that Codex reads. Every prompt
 in every project then pays for a recall, and work in any project can reach
 the one store.
 
-You can use both in the same install. Existing hooks run the scripts in
-your checkout, so they pick up v0.3.2 without a change to their commands.
-`upgrade.sh` leaves home hook files alone. If you installed v0.3.0 with
+Use one or the other. With both, in two separate files, Codex lists every
+Sill hook twice and can run each one twice. The installer stops if you
+give it both flags, and it leaves out a project's Codex file when your
+home file already holds all of Sill's hooks. If the home file holds only
+some of them, the project still gets its file, and the last lines name
+the hooks that are then in both. A project's hook file that turns out to
+be your home file, reached through a link or a `CODEX_HOME` set to the
+project's own folder, is not written as a project's, and the installer
+says so.
+
+Codex runs a new or changed hook only after you approve it. Open Codex,
+type `/hooks` and trust the Sill hooks (in the desktop app: Review hooks,
+or Settings > Hooks). For a project, trust the project in Codex first:
+until then Codex does not load its hooks at all.
+
+If a hook file already holds hooks of your own, the installer adds Sill's
+and keeps yours as they are. If a Codex file holds Sill hooks from an
+earlier install that differ from this version's, or commands that name
+Sill's hook scripts in some other form, the installer leaves it alone and
+says so. A file it cannot read as JSON, one that has the same key twice
+in one object, or one that holds a number it could not write back exactly
+is named with the line, and nothing in it is changed. A
+home hook file that is a link stays a link: the file it points to gets the
+hooks. A project's hook file is never written through a link that leads out
+of the project. A file it cannot write, or one marked read-only, is named
+as well, and the rest of the install goes on.
+
+`./verify.sh` reads the home files. For a project, run
+`./verify.sh --hooks-for /path/to/project`. It says which Sill hooks are
+registered, whether what each command names is there, and how many Codex
+has no approval on record for. It runs none of the commands in those files.
+It starts Sill's own hook scripts once each, which shows that they start
+and end cleanly under their interpreter, and does not show that a client
+runs them. The installer's last lines give the `./verify.sh` command that
+fits the install you ran.
+
+Existing hooks run the scripts in your checkout, so they pick up v0.3.2
+without a change to their commands. `upgrade.sh` leaves home hook files
+alone. If you installed v0.3.0 with
 `--scope home` and a different `CODEX_HOME`, move the Sill entries from
 `~/.codex/hooks.json` into `$CODEX_HOME/hooks.json` by hand. Keep any
 other hooks in both files.
@@ -316,15 +435,25 @@ these in order.
 
 `--hooks-only` skips the rest of the upgrade. If the output says
 `Leaving … untouched`, review the proposed changes. To accept them, add
-`--force-hooks` to the second command. Sill keeps other hooks and settings
+`--force-hooks` to the second command. If it says instead that the file
+holds commands for Sill's hook scripts in another folder, remove those by
+hand first: `--force-hooks` would add this version's hooks beside them.
+Sill keeps other hooks and settings
 such as `env SILL_RECALL_QUIET=1` before a hook command. In Codex CLI,
 use `/hooks` to review and approve changed commands.
 [Harness adapters](docs/adapters.md) explains hook trust.
 
-Hooks can also include conversation snippets from
-[episodic-memory](https://github.com/obra/superpowers-plugins), a separate
-Claude Code plugin. Install it and set `SILL_EPISODIC_MEMORY_PATH` to its
-CLI. Without it, hooks recall from Sill alone.
+Sill keeps memories, not whole conversations. To search what was said in
+earlier conversations, add
+[episodic-memory](https://github.com/obra/episodic-memory), a separate Claude
+Code plugin that also covers Codex. The prompt hook finds it by itself, with
+no setting, and shows a few lines from earlier conversations under the
+memories it recalls: two by default. `sill conversations check` says whether
+it is working and how to mend it if not. Read
+[Searching your earlier conversations](docs/conversation-search.md) before
+you install the plugin: it gives the two lines to type, and one hazard to
+keep clear of on the day you install. Without the plugin, hooks recall from
+Sill alone.
 
 ## Configuration
 
@@ -397,8 +526,10 @@ sessions or wait up to five minutes for idle connections to close, then
 retry the call in the same session.
 The second check in `./verify.sh` asks the server to read the store.
 
-The `plugin/` directory holds 15 hooks, 8 rule files for reply patterns and
-the templates for wiring them. It is linked at
+The `plugin/` directory holds 15 hook scripts, 8 rule files for reply
+patterns and the templates for wiring them. The installer wires ten of the
+scripts; [Hooks](docs/hooks.md) describes the other five, which you add by
+hand if you want them. It is linked at
 `~/.claude/plugins/local/sill-plugin`.
 
 ## Reflective beats
@@ -432,6 +563,8 @@ the Sill entry from each.
 | It waits a long time on `embeddings`. | The first start downloads the model. If the wait ends first, run the same install command again. |
 | Port 5432 is already in use. | Set `POSTGRES_PORT` in `backend/.env` before installing. |
 | Your client does not show the tools. | Quit and reopen it, then check that client's section of the [client setup guide](docs/desktop-clients.md). |
+| A prompt shows `[sill] Store recall failed`. | Most often Sill's database is not answering. Start Docker (Docker Desktop or OrbStack), then run `./verify.sh`. After the computer restarts, the containers start again once Docker itself is running, unless you stopped them or changed their restart setting. |
+| Claude Code or Codex does not recall on a prompt. | Run `./verify.sh`, with `--hooks-for /path/to/project` if the hooks are in one project and `--no-seed` if you installed with it. Its fourth check says which hooks are registered, whether their scripts start, and how many Codex has no approval on record for. Whether Codex is waiting for you to trust a hook again shows in Codex, under `/hooks`. |
 
 To see the state of the services and what one of them logged:
 
@@ -444,8 +577,15 @@ docker compose -f backend/docker-compose.yml logs --tail 60 embeddings
 
 - [Concepts](docs/concepts.md): what is in the database, what a memory
   records, how recall ranks results.
+- [The first evening](docs/onboarding/first-evening.md): one page, in
+  order, for Claude Code and Codex: install, hooks seen running, a memory
+  that crosses clients, and the first reading and the name.
 - [First-use runbook](docs/onboarding/README.md): the memory check above,
-  then identity, backfill, first beats and scheduling.
+  then the first reading and the name, backfill, first beats and
+  scheduling.
+- [Searching your earlier conversations](docs/conversation-search.md): the
+  separate plugin that does it, what to know before you install it, and
+  `sill conversations check`.
 - [Client setup](docs/desktop-clients.md): each client's settings file,
   what has been tested, and a private hosted route for ChatGPT.
 - [Upgrade guide](docs/UPGRADING.md) and

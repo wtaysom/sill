@@ -5,6 +5,7 @@ default names and ports. These tests hold the parts that decide pass or fail
 from what it observed, the invented memories it stores, and the guard that
 keeps it off anyone's machine.
 """
+import ast
 import gzip
 import json
 from pathlib import Path
@@ -169,7 +170,8 @@ def test_short_ids_come_from_one_printed_block_and_fetch_the_right_full_memories
         assert absent["tool"] == "recall_by_id" and absent["expect_error"]
         prefix = absent["args"]["memory_id"]
         assert len(prefix) == 8 and prefix not in store
-        error = f"Error: No memory matches prefix {prefix}. Check the id or pass the full UUID."
+        error = (f"Error: No memory, active or archived, has an id that starts with {prefix}. Check the id: "
+                 "an eight-character id in a file can also be a goal's or a git commit's.")
         wrong = dict(first, id="11111111-0000-4000-8000-000000000009")
         changed = dict(first, content="The tower key …")
         single = {"no-row": None, "wrong-id": wrong, "changed": changed}.get(fault, first)
@@ -404,6 +406,35 @@ def test_the_images_are_checked_after_the_old_install_and_again_after_the_upgrad
     assert "        old_runtime = runtime()\n        images(old_runtime, OLD_TAG)\n" in source
     assert '        new_runtime = runtime()\n        images(new_runtime, "upgraded")\n' in source
     assert source.count("        images(") == 2 and 'report.setdefault("images", {}).setdefault(when, {})' in source
+
+
+def test_the_rehearsal_ends_by_having_the_installed_hook_say_who_the_session_is():
+    """The graders of this phase are tested in test_identity_line.py. They prove nothing if the
+    rehearsal stops calling them, and with the phase deleted whole every offline test still passed."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    rehearse, = [node for node in ast.parse(source).body
+                 if isinstance(node, ast.FunctionDef) and node.name == "rehearse"]
+    calls = sorted((node for node in ast.walk(rehearse) if isinstance(node, ast.Call)),
+                   key=lambda node: (node.lineno, node.col_offset))
+
+    def named(call, name):
+        return getattr(call.func, "id", None) == name or getattr(call.func, "attr", None) == name
+
+    phases = [(call.lineno, call.args[0].value) for call in calls
+              if named(call, "phase") and isinstance(call.args[0], ast.Constant)]
+    line, last = phases[-1]
+    assert last == "who the session is: the installed hook says the card the installed command wrote"
+    used, = [call for call in calls if named(call, "identity_use")]
+    assert used.lineno > line, "the phase is announced, then run"
+    asked = " ".join(ast.get_source_segment(source, used).split())
+    assert 'run(installed / "sill", "identity", *args, cwd=outside, env=env)' in asked, "the installed command"
+    assert 'home / ".local/state/sill/identity.json"' in asked, "the place the documents give, with nothing set"
+    assert "identity_shown" in asked and "charter" in asked
+    required = [" ".join(ast.get_source_segment(source, call).split()) for call in calls
+                if named(call, "require") and call.lineno > used.lineno]
+    assert any('len(steps) == 6 and all(result == "PASS" for _, _, result, _ in steps)' in text for text in required), \
+        "and the job fails unless all six steps passed"
+    assert 'hooks("identity")' in source and 'report["identity"]' in source
 
 
 def test_the_workflow_runs_it_with_the_tag_it_starts_from():

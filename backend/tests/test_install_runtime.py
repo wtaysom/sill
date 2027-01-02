@@ -47,6 +47,7 @@ case "$*" in
   'environment --value PIPX_LOCAL_VENVS') printf '%s\\n' "$HOME/xdg data/venvs" ;;
   'install --force -e '*)
     [ "$4" = "$TEST_CHECKOUT/backend" ] || exit 51
+    [ "${{PIP_PREFER_BINARY:-}}" = 1 ] || exit 54
     [ "${{TEST_FAILURE:-}}" != backend ] || exit 52
     venv="$HOME/xdg data/venvs/sill-memory/bin"
     mkdir -p "$venv" "$HOME/xdg bin"
@@ -837,6 +838,31 @@ def test_pipx_with_a_good_or_unknown_default_is_left_alone(runtime):
     result = run(runtime, "install.sh", "--no-seed")
     assert result.returncode == 0, details(result)
     assert (Path(env["TEST_FIXTURE"]) / "pipx-python").read_text() == "unset"
+
+
+def test_both_package_installs_ask_pip_for_ready_built_packages(runtime):
+    """`cryptography`, which Sill needs through the MCP SDK, has published Mac files for Apple
+    silicon only since its release 49. On an Intel Mac pip took the newest release all the
+    same and tried to build it, which needs a Rust compiler. Asked to prefer built files it
+    takes the newest release that has one. These are the two command lines as the installer
+    would run them: through pipx, and into its own environment where there is no pipx.
+
+    pipx gets pip's environment variable and no --pip-args. A pipx that builds with uv hands
+    uv those arguments unchanged, and `uv pip install --prefer-binary` is an error."""
+    checkout, home, env = runtime
+    through_pipx = run(runtime, "install.sh", "--no-seed", "--dry-run")
+    assert through_pipx.returncode == 0, details(through_pipx)
+    line, = [line for line in through_pipx.stdout.splitlines() if " pipx install " in line]
+    assert shlex.split(line)[1:] == ["env", "PIP_PREFER_BINARY=1", "pipx", "install", "--force", "-e",
+                                     str(checkout / "backend")]
+    assert "--pip-args" not in through_pipx.stdout and "--prefer-binary" not in line
+    # The stand-in pipx above refuses an install without that variable (exit 54), so every
+    # install in this file is one more check that it arrives.
+    (Path(env["TEST_PYTHON_WRAPPER"]).parent / "pipx").unlink()
+    without_pipx = run(runtime, "install.sh", "--no-seed", "--dry-run")
+    line, = [line for line in without_pipx.stdout.splitlines() if " -m pip install " in line]
+    assert shlex.split(line)[1:] == [str(home / ".local/share/sill-venv/bin/python"), "-m", "pip", "install",
+                                     "--prefer-binary", "-e", str(checkout / "backend")]
 
 
 def test_stale_fallback_environment_is_rebuilt_not_built_over(runtime):

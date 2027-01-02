@@ -5,28 +5,39 @@
 # optional seed, and connects the selected MCP clients. Run it again to
 # reuse the same Compose project and backend/.env.
 #
+# For Claude Code and Codex, with memory and hooks in every project:
+#   ./install.sh --client claude-code --client codex --scope home
+#
 # Flags:
 #   --scope home|project   Where hooks are wired (default: project). This is
-#                          a real tradeoff, not a style choice — see step 9
-#                          above and docs/extending.md:
-#                            project — narrower blast radius, no
-#                              cross-project mixing, but only the project(s)
-#                              you --hooks-for get recall/guards.
+#                          a real tradeoff, not a style choice (see
+#                          docs/extending.md):
+#                            project — narrower blast radius: only the
+#                              project you --hooks-for gets recall on its
+#                              prompts and the guards.
 #                            home    — every prompt in every project pays
-#                              the recall hook's latency, and any project's
-#                              work can reach the one store; in exchange you
+#                              the recall hook's latency; in exchange you
 #                              never re-wire hooks per project again.
+#                          The scope is about hooks only. The memory tools
+#                          are cross-project either way: the Sill server is
+#                          registered with each client as a whole, so that
+#                          client's sessions in any project can read and
+#                          write the one store.
 #   --embedding-profile raw|embeddinggemma-search-v1
 #                          Fresh store profile (default: raw; reruns preserve it).
 #   --no-seed              Skip the methodology seed.
 #   --client TARGET        Select claude-code, codex, or claude-desktop.
 #                          Repeat to select more than one. If omitted,
 #                          connect the detected Claude Code and Codex CLIs.
+#                          Hooks are wired for the selected or detected
+#                          Claude Code and Codex only.
 #   --adopt-legacy         Replace an ambiguous bare sill-mcp registration.
 #   --hooks-for <project>  Write per-project hook configs into <project>/.claude
 #                          and <project>/.codex. Applies with --scope project
-#                          (the default); additive, not exclusive, with
-#                          --scope home.
+#                          (the default). Not with --scope home, which already
+#                          covers that project: with both, Codex lists every
+#                          hook twice. Your home folder is not a project: for
+#                          hooks everywhere, use --scope home.
 #   --dry-run              Print each step without doing it.
 #   --help                 Show this help.
 
@@ -105,8 +116,42 @@ while (( $# )); do
   esac
 done
 
+if [[ "$SCOPE" == home && -n "$HOOKS_FOR" ]]; then
+  cat >&2 <<EOF
+install.sh: --scope home and --hooks-for cannot be used together.
+  --scope home wires the hooks for every project, that one included.
+  With separate home and project files, Codex can run each hook twice.
+  Nothing was installed or changed. Run this again with one of the two.
+  To check an earlier install, run ./verify.sh --hooks-for "$HOOKS_FOR".
+EOF
+  exit 2
+fi
+
+# A project that is not there would stop the install at step 9, after
+# everything else had run. The home folder is not a project: its .codex is
+# the folder Codex keeps its own hooks.json in, so that one file would be
+# written, read and counted as two.
+if [[ -n "$HOOKS_FOR" ]]; then
+  if [[ ! -d "$HOOKS_FOR" ]]; then
+    echo "install.sh: --hooks-for $HOOKS_FOR: no such folder. Nothing was installed or changed." >&2
+    exit 2
+  fi
+  if [[ "$(cd "$HOOKS_FOR" >/dev/null && pwd -P)" == "$(cd "$HOME" >/dev/null && pwd -P)" ]]; then
+    cat >&2 <<EOF
+install.sh: --hooks-for names your home folder, which is not a project.
+  For hooks in every project, use --scope home in place of --hooks-for.
+  For hooks in one project, give --hooks-for that project's folder.
+  Nothing was installed or changed.
+EOF
+    exit 2
+  fi
+fi
+
 # shellcheck source=scripts/install_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/scripts/install_common.sh"
+
+# What step 9 did to each hook file, one line each, for the closing lines.
+HOOK_REPORT=""
 
 say() { printf '\n=== %s ===\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -149,7 +194,11 @@ step_prepare_instance() {
   sill_database_notice install
   sill_create_env_file
   if (( ${#CLIENTS[@]} )); then
-    register_clients --dry-run
+    # A registration that cannot be made is found here, before a service is started.
+    if ! register_clients --dry-run; then
+      echo "install.sh: a client could not be registered (see the line above), so the install stopped here. No service was started and no client's settings were changed." >&2
+      return 1
+    fi
   fi
   if [[ "$EMBEDDING_PROFILE" != raw ]]; then
     sill_install_profile reserve
@@ -184,10 +233,22 @@ step_import_seed() {
   fi
 }
 
+# The link is a fixed name for this checkout's plugin folder, for hook commands
+# written by hand (docs/extending.md). The commands step 9 writes name the
+# scripts in the checkout itself, so an install does not depend on it: where it
+# cannot be made, the install says so and goes on.
 step_plugin_symlink() {
   say "Step 6/10: symlink plugin into ~/.claude/plugins/local"
-  sill_run mkdir -p "$HOME/.claude/plugins/local"
-  sill_run ln -sfn "$SILL_DIR/plugin" "$HOME/.claude/plugins/local/sill-plugin"
+  local dir="$HOME/.claude/plugins/local" why
+  if (( DRY_RUN )); then
+    sill_run mkdir -p "$dir"
+    sill_run ln -sfn "$SILL_DIR/plugin" "$dir/sill-plugin"
+    return 0
+  fi
+  if ! why="$(mkdir -p "$dir" 2>&1 && ln -sfn "$SILL_DIR/plugin" "$dir/sill-plugin" 2>&1)"; then
+    # The tool's own reason, without the path it has just been given: "Permission denied".
+    note "NOT LINKED: $dir/sill-plugin could not be made (${why##*: }). Nothing in this install needs that link."
+  fi
 }
 
 register_clients() {
@@ -215,30 +276,54 @@ step_mcp_wiring() {
   register_clients
 }
 
-# Render Codex hooks.json at $2 from template $1, skipping (with a note) if
-# the destination already exists — re-rendering an *existing* install is
-# ./upgrade.sh's job (it shows a diff and supports --force-hooks; see
-# upgrade.sh's own header), not this first-wiring step's. Shared by both
-# --scope project (per-project .codex/hooks.json) and --scope home
-# (~/.codex/hooks.json, or $CODEX_HOME/hooks.json when CODEX_HOME is set).
+# Write Sill's hooks into a Codex hooks.json ($2) or a Claude Code settings
+# file, from template $1. scripts/install_hooks.py keeps whatever else the file
+# holds. A Codex file that holds none of Sill's hooks gets them added; one that
+# holds Sill's earlier hooks is changed only by ./upgrade.sh --force-hooks,
+# which shows the difference first. Shared by --scope project (the project's
+# .codex/hooks.json and .claude/settings.local.json) and --scope home
+# (~/.claude/settings.json and ~/.codex/hooks.json, or $CODEX_HOME/hooks.json).
+#
+# A sixth argument is the project the file belongs to: a project's file is
+# never written through a link that leads out of that project.
+#
+# Returns 0 whether or not the file was written: a file Sill could not use is
+# said loudly here and again in the closing lines, and the install goes on.
+# HOOKS_LAST is 1 when this call left the file without Sill's hooks, and 2 when
+# the hooks are in it and the file itself switches every hook off.
+HOOKS_LAST=0
+_wire_hooks() {
+  local kind="$1" template="$2" dst="$3" plugin_dir="$4" sill_py="$5" project="${6:-}" flags=(--first-wiring) status=0
+  if [[ "$kind" == codex ]]; then flags[${#flags[@]}]=--codex; fi
+  if (( DRY_RUN )); then flags[${#flags[@]}]=--dry-run; fi
+  if [[ -n "$project" ]]; then flags[${#flags[@]}]=--project; flags[${#flags[@]}]="$project"; fi
+  if [[ -n "$HOOK_REPORT" ]]; then flags[${#flags[@]}]=--report; flags[${#flags[@]}]="$HOOK_REPORT"; fi
+  HOOKS_LAST=0
+  python3 "$SILL_DIR/scripts/install_hooks.py" "$template" "$dst" "$plugin_dir" "$sill_py" "$SILL_ENV_FILE" "${flags[@]}" || status=$?
+  case "$status" in
+    0) ;;
+    3) HOOKS_LAST=1 ;;    # a file Sill cannot read or could not write; install_hooks.py has named it
+    4) HOOKS_LAST=2 ;;    # written, and switched off in the file itself; install_hooks.py has said so
+    *) HOOKS_LAST=1       # an error of its own: it has said what it can, and the closing lines read the files
+       note "NOT WIRED: Sill could not finish with $dst (status $status). The closing lines say what is in it now." ;;
+  esac
+}
+
 _render_codex_hooks() {
-  local template="$1" dst="$2" plugin_dir="$3" sill_py="$4" flags=()
-  if [[ -f "$dst" ]]; then note "$dst already exists; leaving as-is (see ./upgrade.sh --hooks-for to refresh)"; return; fi
-  if (( DRY_RUN )); then flags[0]=--dry-run; fi
-  python3 "$SILL_DIR/scripts/install_hooks.py" "$template" "$dst" "$plugin_dir" "$sill_py" "$SILL_ENV_FILE" --codex ${flags[@]+"${flags[@]}"}
+  _wire_hooks codex "$@"
 }
 
 _merge_claude_hooks() {
-  local template="$1" dst="$2" plugin_dir="$3" sill_py="$4" flags=()
-  if (( DRY_RUN )); then flags[0]=--dry-run; fi
-  python3 "$SILL_DIR/scripts/install_hooks.py" "$template" "$dst" "$plugin_dir" "$sill_py" "$SILL_ENV_FILE" ${flags[@]+"${flags[@]}"}
+  _wire_hooks claude "$@"
 }
 
 # Idempotently append plugin/claude.home.md.template's ambient-instructions
 # block to ~/.claude/CLAUDE.md. Never touches anything already in that
 # file — it's the operator's own global instructions file, which may
 # already carry substantial unrelated content — keyed on a marker comment
-# so a second run is a no-op instead of a duplicate append.
+# so a second run is a no-op instead of a duplicate append. The block is
+# added at the end of the file, byte for byte: what is already there is not
+# read back and written again, so its line endings stay as they are.
 _install_home_ambient_file() {
   local plugin_dir="$1"
   local template="$plugin_dir/claude.home.md.template"
@@ -247,24 +332,36 @@ _install_home_ambient_file() {
     note "DRY: would idempotently append $template -> $dst"
     return 0
   fi
-  mkdir -p "$(dirname "$dst")"
+  mkdir -p "$(dirname "$dst")" 2>/dev/null || true
   python3 - "$template" "$dst" <<'PY'
-import pathlib, sys
+import os, pathlib, stat, sys
 template_path, dst_path = sys.argv[1:3]
-block = pathlib.Path(template_path).read_text().rstrip("\n") + "\n"
-marker = "<!-- sill:home-scope-ambient -->"
+block = pathlib.Path(template_path).read_bytes().rstrip(b"\n") + b"\n"
+marker = b"<!-- sill:home-scope-ambient -->"
 dst = pathlib.Path(dst_path)
-existing = dst.read_text() if dst.exists() else ""
-if marker in existing:
-    print(f"  {dst} already has the Sill ambient block; nothing to do")
-else:
-    prefix = existing
-    if prefix and not prefix.endswith("\n"):
-        prefix += "\n"
-    if prefix and not prefix.endswith("\n\n"):
-        prefix += "\n"
-    dst.write_text(prefix + block)
-    print(f"  appended Sill ambient block -> {dst}")
+try:
+    try:
+        # Without waiting: a named pipe in that place must not hold the install.
+        descriptor = os.open(dst, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        existing = b""
+    else:
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise OSError(None, "it is not an ordinary file")
+            existing = stream.read()
+    if marker in existing:
+        print(f"  {dst} already has the Sill ambient block; nothing to do")
+    else:
+        newline = b"\r\n" if b"\r\n" in existing else b"\n"
+        gap = b"" if not existing or existing.endswith(newline * 2) else newline if existing.endswith(b"\n") else newline * 2
+        with open(dst, "ab") as stream:
+            stream.write(gap + block)
+        print(f"  appended Sill ambient block -> {dst}")
+except OSError as exc:
+    # The hooks are wired and do not need this note. Say so and go on to the closing lines.
+    reason = exc.strerror or type(exc).__name__
+    print(f"  NOT ADDED: the Sill ambient block could not be written to {dst} ({reason}). The hooks work without it.")
 PY
 }
 
@@ -279,66 +376,156 @@ _codex_home() {
   python3 -c 'import os; from pathlib import Path; print(Path(os.environ["CODEX_HOME"]).expanduser().absolute())'
 }
 
-# --- step 8: hook wiring, per --scope ------------------------------------------
+# --- step 9: hook wiring, per --scope and for the selected clients ----------------
 step_hook_wiring() {
   say "Step 9/10: hook wiring (scope: $SCOPE)"
   local plugin_dir="$SILL_DIR/plugin"
   local template="$SILL_DIR/plugin/codex.hooks.json.template"
-  local sill_py
+  local sill_py client want_claude=0 want_codex=0 codex_home
   sill_py="$(sill_python)"
+
+  if [[ "$SCOPE" != home && -z "$HOOKS_FOR" ]]; then
+    note "No hooks were asked for, so this run wired none."
+    return 0
+  fi
+  for client in ${CLIENTS[@]+"${CLIENTS[@]}"}; do
+    case "$client" in
+      claude-code) want_claude=1 ;;
+      codex) want_codex=1 ;;
+    esac
+  done
+  if (( ! want_claude && ! want_codex )); then
+    note "NOT WIRED: hooks are for Claude Code and Codex, and neither was selected or found on PATH."
+    note "Run this again with --client claude-code or --client codex (or both)."
+    return 0
+  fi
+  if (( ! DRY_RUN )) && [[ -z "$HOOK_REPORT" ]]; then
+    HOOK_REPORT="$(mktemp "${TMPDIR:-/tmp}/sill-hook-report-XXXXXXXX")"
+  fi
+  codex_home="$(_codex_home)"
 
   if [[ "$SCOPE" == "home" ]]; then
     note "home scope: every prompt in every project will pay the recall hook's latency, and any project's work can reach this one store."
-    local codex_home
-    codex_home="$(_codex_home)"
-    if [[ "$codex_home" != "$HOME/.codex" ]]; then
-      note "CODEX_HOME is set: Codex hooks go to $codex_home/hooks.json"
+    if (( want_codex )); then
+      if [[ "$codex_home" != "$HOME/.codex" ]]; then
+        note "CODEX_HOME is set: Codex hooks go to $codex_home/hooks.json"
+      fi
+      _render_codex_hooks "$template" "$codex_home/hooks.json" "$plugin_dir" "$sill_py"
     fi
-    _render_codex_hooks "$template" "$codex_home/hooks.json" "$plugin_dir" "$sill_py"
-    _merge_claude_hooks "$template" "$HOME/.claude/settings.json" "$plugin_dir" "$sill_py"
-    _install_home_ambient_file "$plugin_dir"
-  fi
-
-  if [[ -z "$HOOKS_FOR" ]]; then
-    if [[ "$SCOPE" == "project" ]]; then
-      note "--hooks-for not provided; skipping"
+    if (( want_claude )); then
+      _merge_claude_hooks "$template" "$HOME/.claude/settings.json" "$plugin_dir" "$sill_py"
+      # The note tells every session that the hooks run. It is added only when the file
+      # registers at least one of them (a file left as it was may hold none that this
+      # version can call its own) and does not switch them off.
+      local registered=0 all=0 which=-
+      case "$HOOKS_LAST" in
+        0) read -r registered all which <<< "$(python3 "$SILL_DIR/scripts/check_hooks.py" covers --client claude-code "$HOME/.claude/settings.json" 2>/dev/null || printf '0 0 -')"
+           if (( DRY_RUN )) || [[ "$registered" != 0 ]]; then
+             _install_home_ambient_file "$plugin_dir"
+           else
+             note "The Sill note was NOT added to $HOME/.claude/CLAUDE.md: it says the hooks are registered, and $HOME/.claude/settings.json registers none of this version's."
+           fi ;;
+        2) note "The Sill note was NOT added to $HOME/.claude/CLAUDE.md: it says the hooks run, and $HOME/.claude/settings.json switches them off." ;;
+      esac
     fi
     return 0
   fi
 
-  local target
+  local target covered total names
   target="$(cd "$HOOKS_FOR" && pwd)"
-  note "project scope target: $target (narrower blast radius, no cross-project mixing)"
-  _render_codex_hooks "$template" "$target/.codex/hooks.json" "$plugin_dir" "$sill_py"
-  _merge_claude_hooks "$template" "$target/.claude/settings.local.json" "$plugin_dir" "$sill_py"
+  note "project scope target: $target (the memory tools work in every project)"
+  if (( want_codex )); then
+    # Codex loads its home file in every project. Only when that file holds the whole
+    # set is a second set here nothing but doubles. When it holds some of them, this
+    # project still gets its file, and the closing lines name the hooks that are in both.
+    read -r covered total names <<< "$(python3 "$SILL_DIR/scripts/check_hooks.py" covers "$codex_home/hooks.json" 2>/dev/null || printf '0 0 -')"
+    if [[ "$total" != 0 && "$covered" == "$total" && ! "$target/.codex/hooks.json" -ef "$codex_home/hooks.json" ]]; then
+      note "NOT WRITTEN: $target/.codex/hooks.json. $codex_home/hooks.json already holds all $total of Sill's hooks, and Codex loads that file in every project. With a second set here Codex would list each hook twice."
+      if [[ -n "$HOOK_REPORT" ]]; then
+        printf 'skipped\tcodex\tproject\t%s\t%s\n' "$target/.codex/hooks.json" \
+          "$codex_home/hooks.json already holds all $total of Sill's hooks, and Codex loads that file in every project. With a second set here Codex would list each hook twice." >> "$HOOK_REPORT"
+      fi
+    else
+      _render_codex_hooks "$template" "$target/.codex/hooks.json" "$plugin_dir" "$sill_py" "$target"
+    fi
+  fi
+  if (( want_claude )); then
+    _merge_claude_hooks "$template" "$target/.claude/settings.local.json" "$plugin_dir" "$sill_py" "$target"
+  fi
 }
 
 step_verify() {
   say "Step 7/10: verify the runtime and MCP handshake"
+  # The hooks are wired two steps on, and checked there for the closing lines.
   if (( NO_SEED )); then
-    sill_run "$SILL_DIR/verify.sh" --no-seed
+    sill_run "$SILL_DIR/verify.sh" --no-hooks --no-seed
   else
-    sill_run "$SILL_DIR/verify.sh"
+    sill_run "$SILL_DIR/verify.sh" --no-hooks
   fi
   sill_check_database_identity
 }
 
 # --- step 10: banner ----------------------------------------------------------
+# One line for each client: its memory server, its hooks and the file they are
+# in, and the command that wires them when they are not. scripts/check_hooks.py
+# reads this from the files themselves, so a rerun that changed nothing says
+# the same as the run that wrote them. It runs nothing that a hook file says.
+# It starts Sill's own hook scripts once each, under the interpreter step 9
+# wrote into the hook commands, and says how each ended. Every command it
+# gives repeats what this install chose: clients, scope or project, --no-seed.
+_client_lines() {
+  local flags=() client sill_py
+  sill_py="$(sill_python)"
+  for client in ${CLIENTS[@]+"${CLIENTS[@]}"}; do
+    flags[${#flags[@]}]=--client; flags[${#flags[@]}]="$client"
+  done
+  if [[ "$SCOPE" == home ]]; then flags[${#flags[@]}]=--scope; flags[${#flags[@]}]=home; fi
+  if [[ -n "$HOOKS_FOR" ]]; then flags[${#flags[@]}]=--hooks-for; flags[${#flags[@]}]="$HOOKS_FOR"; fi
+  if (( NO_SEED )); then flags[${#flags[@]}]=--no-seed; fi
+  if [[ -n "$HOOK_REPORT" ]]; then flags[${#flags[@]}]=--report; flags[${#flags[@]}]="$HOOK_REPORT"; fi
+  "$sill_py" "$SILL_DIR/scripts/check_hooks.py" --checkout "$SILL_DIR" --interpreter "$sill_py" banner ${flags[@]+"${flags[@]}"} ||
+    note "Could not read back the clients' settings. Check the hooks with: $(_verify_command)"
+  if [[ -n "$HOOK_REPORT" ]]; then rm -f -- "$HOOK_REPORT"; HOOK_REPORT=""; fi
+}
+
+# The ./verify.sh command that fits the install just made. Plain ./verify.sh
+# stops at the seed check on a store that was installed without the seed, and
+# reads a project's hook files only when the project is named.
+_verify_command() {
+  local command="./verify.sh"
+  if (( NO_SEED )); then command="$command --no-seed"; fi
+  if [[ -n "$HOOKS_FOR" ]]; then
+    command="$command --hooks-for $(printf '%q' "$(cd "$HOOKS_FOR" >/dev/null && pwd)")"
+  fi
+  printf '%s\n' "$command"
+}
+
 step_banner() {
   say "Step 10/10: next steps"
   if (( DRY_RUN )); then return; fi
+  printf '    Sill is installed.\n\n'
+  _client_lines
+  # What comes next, in the order it is done. The verify line is one line by
+  # itself: the command in it is the one that fits this install.
   cat <<'EOF'
-    Sill is installed.
 
     Restart each connected client, then approve the Sill tool calls if
-    prompted for permission. Follow docs/onboarding/README.md to remember
-    a test preference and recall its UUID in a fresh session.
+    prompted for permission.
+EOF
+  printf '    To check the install and its hooks again: %s\n' "$(_verify_command)"
+  cat <<'EOF'
+    That also runs `sill conversations check`, for search over your past
+    conversations, which a separate plugin adds: docs/conversation-search.md
+    Then go on in docs/onboarding/first-evening.md, which has the rest in
+    order: see a hook run in each client, remember a test preference and
+    recall it in a fresh session, then the first reading
+    (onboarding/first-reading.md), in which the new instance reads some of
+    your work and the two of you settle its name.
 
-    Optional follow-ups:
-      * Set an identity and charter, backfill with consent, or schedule beats.
-      * Configure SILL_EPISODIC_MEMORY_PATH for conversation snippets in recall.
+    Optional follow-ups, in docs/onboarding/README.md: backfill with
+    consent, or schedule beats.
 
-    To remove everything: ./uninstall.sh
+    To remove Sill: ./uninstall.sh, which says what it leaves for you to remove by hand.
     To wipe the db and re-seed: ./reset.sh
 EOF
   sill_path_note
@@ -351,7 +538,8 @@ EOF
 # this file is executed directly (./install.sh or bash install.sh, the only
 # ways a real operator runs it) and false when sourced.
 if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
-  trap sill_cleanup_instance EXIT
+  # The second half is for an install that stops between step 9 and step 10.
+  trap 'sill_cleanup_instance; if [[ -n "$HOOK_REPORT" ]]; then rm -f -- "$HOOK_REPORT"; fi' EXIT
   step_preflight
   step_install_backend
   step_prepare_instance
