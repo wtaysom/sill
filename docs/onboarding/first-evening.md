@@ -256,6 +256,10 @@ you are using only Codex, run `sill conversations sync`.
 
 - If the install stops, its output names the step that failed and why.
   [Install and first use](01-install.md) has the diagnostics for each step.
+- If it stops at step 4 saying that a service is `unhealthy`, wait a minute
+  and run the same `./install.sh` command again. The services go on
+  starting after the installer has stopped, and on a slow or busy machine
+  one of them can miss its first health checks.
 - If an assistant has no `[TIME]` line to quote: `./verify.sh` in `~/sill`,
   check four. In Codex, `/hooks` again.
 - If memories do not come back, [Hooks](../hooks.md#spontaneous-recall)
