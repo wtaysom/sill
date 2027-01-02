@@ -8,6 +8,12 @@ their working life, half-finished thoughts, other people's names,
 whatever they typed at 2am. That's why this document exists as its own
 onboarding phase rather than a line in a bigger runbook.
 
+The backfill copies and nothing more: it does not make earlier
+conversations searchable. Search over whole conversations comes from a
+separate plugin, episodic-memory, which keeps an archive of its own, does
+not read this one, and does not ask which conversations it may read. See
+[Searching your earlier conversations](../conversation-search.md).
+
 ## Why it's shaped this way
 
 **Consent granularity is the feature, not a formality.** Reading

@@ -9,6 +9,14 @@ from pathlib import Path
 import pytest
 
 
+def printed_answer(snippet):
+    """One result in the shape the episodic-memory plugin prints its answer in."""
+    return ("Found 1 relevant conversation:\n\n"
+            f'1. [survey, 2026-10-01] - 90% match\n   "{snippet}"\n'
+            "   Lines 3-4 in /home/inez/.config/superpowers/conversation-archive/survey/"
+            "4d2c9b7e-6a1f-4e3d-8c5b-0a9f8e7d6c5b.jsonl (1.2KB, 6 lines)\n\n")
+
+
 def recall_host_timeout():
     template = Path(__file__).resolve().parents[2] / "plugin" / "codex.hooks.json.template"
     prompt_hooks = json.loads(template.read_text())["hooks"]["UserPromptSubmit"]
@@ -42,7 +50,7 @@ def test_store_failure_preserves_episodic_results(recall_hook, quiet):
     payload, _ = recall_hook(
         settings={"SILL_RECALL_QUIET": quiet},
         store_response=subprocess.CompletedProcess([], 1, "", "private error detail"),
-        episodes=f'1. [survey, 2026-10-01] - 90% match\n   "{snippet}"\n',
+        episodes=printed_answer(snippet),
     )
     visible = payload["systemMessage"]
     assert "Store recall failed" in visible
@@ -71,8 +79,9 @@ def test_slow_successful_archive_survives_a_store_timeout(recall_hook):
     snippet = "Surveyors measured cedar seedlings after the spring rain"
     payload, calls = recall_hook(
         settings={"SILL_RECALL_QUIET": "1"},
-        episodes=f'1. [survey, 2026-10-01] - 90% match\n   "{snippet}"\n',
-        delays={"project": 2, "clock": 7, "store": 16, "episodes": 15},
+        episodes=printed_answer(snippet),
+        # slow, and inside the ten seconds the conversation search is allowed
+        delays={"project": 2, "clock": 7, "store": 16, "episodes": 9},
     )
     assert calls["elapsed"] <= recall_host_timeout() - 5
     assert "Store recall failed" in payload["systemMessage"]
@@ -85,8 +94,8 @@ def test_access_tracking_leaves_time_to_emit_both_sources(recall_hook):
     snippet = "Surveyors measured cedar seedlings after the spring rain"
     payload, calls = recall_hook(
         store_response=subprocess.CompletedProcess([], 0, memory_row, ""),
-        episodes=f'1. [survey, 2026-10-01] - 90% match\n   "{snippet}"\n',
-        delays={"project": 2, "clock": 7, "store": 14, "episodes": 16, "access": 11},
+        episodes=printed_answer(snippet),
+        delays={"project": 2, "clock": 7, "store": 14, "episodes": 9, "access": 11},
     )
     assert calls["elapsed"] <= recall_host_timeout() - 5
     context = payload["hookSpecificOutput"]["additionalContext"]

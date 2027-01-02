@@ -1,0 +1,8 @@
+Found 1 relevant conversation:
+
+1. [-home-robin-kiln, 2026-11-14]
+   The two of them settled a firing schedule for the stoneware and agreed to log each cone.
+   "What temperature did we settle on for the stoneware glaze firing, and how long was the soak at the top?"
+   Lines 41-44 in /home/robin/.config/superpowers/conversation-archive/-home-robin-kiln/3f2a9c1e-7b64-4d0a-9e51-0c8d2b6a4f17.jsonl (212.4KB, 310 lines)
+
+

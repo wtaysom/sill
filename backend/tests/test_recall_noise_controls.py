@@ -19,8 +19,9 @@ def test_memory_count_controls_query_limit(recall_hook, value, expected):
     ("-1", 2), ("51", 2), ("99999999999", 2), ("invalid", 2), (" 1 ", 1), ("50", 50),
 ])
 def test_conversation_count_controls_archive_limit(recall_hook, value, expected):
+    """Three more are asked for than will be shown: some are left out after the search."""
     _, calls = recall_hook(settings={"SILL_RECALL_MAX_CONVERSATIONS": value})
-    assert calls["episodes"] == [expected]
+    assert calls["episodes"] == [expected + 3]
 
 
 @pytest.mark.parametrize("setting,disabled,enabled", [
@@ -75,7 +76,10 @@ def test_maximum_supported_minimum_is_honored(recall_hook):
 MEMORY = "The cedar meadow has three survey plots"
 MEMORY_ID = "7e40b444-12ba-40a5-9215-cc1340bbbe25"
 CONVERSATION = "Surveyors measured cedar seedlings after the spring rain"
-EPISODE = f'1. [survey, 2026-10-01] - 90% match\n   "{CONVERSATION}"\n'
+EPISODE = ("Found 1 relevant conversation:\n\n"           # the shape the plugin prints its answer in
+           f'1. [survey, 2026-10-01] - 90% match\n   "{CONVERSATION}"\n'
+           "   Lines 3-4 in /home/inez/.config/superpowers/conversation-archive/survey/"
+           "4d2c9b7e-6a1f-4e3d-8c5b-0a9f8e7d6c5b.jsonl (1.2KB, 6 lines)\n\n")
 
 
 def test_fast_floor_does_not_filter_hybrid_rrf_scores(recall_hook):

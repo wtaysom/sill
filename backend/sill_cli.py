@@ -31,6 +31,15 @@ Subcommands wired so far:
                             backend/scripts/backfill_scan.py and
                             docs/onboarding/02-backfill.md. Run
                             'sill backfill --help'.
+  sill conversations check|sync
+                            Search over whole past conversations, through
+                            the separate episodic-memory plugin. 'check'
+                            says whether it can work here and how to mend
+                            what is wrong; 'sync' makes today's
+                            conversations searchable now. See
+                            backend/scripts/conversation_check.py and
+                            docs/conversation-search.md. Run
+                            'sill conversations --help'.
 """
 
 from __future__ import annotations
@@ -193,6 +202,14 @@ def _cmd_backfill(args: argparse.Namespace, extra: list[str]) -> int:
     return _backfill_main(extra)
 
 
+def _cmd_conversations(args: argparse.Namespace, extra: list[str]) -> int:
+    """Delegate to conversation_check's own parser so 'sill conversations ...'
+    and 'python -m scripts.conversation_check ...' accept identical argv."""
+    from scripts.conversation_check import main as _conversations_main
+
+    return _conversations_main(extra)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sill",
@@ -285,6 +302,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backfill.set_defaults(func=_cmd_backfill)
 
+    # conversations — the check (and sync) for conversation search through the
+    # episodic-memory plugin. Same passthrough shape as backfill above: the
+    # argv shape lives in conversation_check.build_parser alone.
+    conversations = sub.add_parser(
+        "conversations",
+        help="Check or sync search over past conversations. See 'sill conversations --help'.",
+        add_help=False,
+    )
+    conversations.set_defaults(func=_cmd_conversations)
+
     return parser
 
 
@@ -294,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
 # point. Every other subcommand declares its own arguments the normal way,
 # so leftover `extra` there really is unrecognized input and must be
 # rejected the way parse_args() would reject it directly.
-PASSTHROUGH_COMMANDS = frozenset({"notice", "identity", "backfill"})
+PASSTHROUGH_COMMANDS = frozenset({"notice", "identity", "backfill", "conversations"})
 
 
 def main(argv: Sequence[str] | None = None) -> int:

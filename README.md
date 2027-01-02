@@ -403,10 +403,17 @@ such as `env SILL_RECALL_QUIET=1` before a hook command. In Codex CLI,
 use `/hooks` to review and approve changed commands.
 [Harness adapters](docs/adapters.md) explains hook trust.
 
-Hooks can also include conversation snippets from
-[episodic-memory](https://github.com/obra/superpowers-plugins), a separate
-Claude Code plugin. Install it and set `SILL_EPISODIC_MEMORY_PATH` to its
-CLI. Without it, hooks recall from Sill alone.
+Sill keeps memories, not whole conversations. To search what was said in
+earlier conversations, add
+[episodic-memory](https://github.com/obra/episodic-memory), a separate Claude
+Code plugin that also covers Codex. The prompt hook finds it by itself, with
+no setting, and shows a few lines from earlier conversations under the
+memories it recalls: two by default. `sill conversations check` says whether
+it is working and how to mend it if not. Read
+[Searching your earlier conversations](docs/conversation-search.md) before
+you install the plugin: it gives the two lines to type, and one hazard to
+keep clear of on the day you install. Without the plugin, hooks recall from
+Sill alone.
 
 ## Configuration
 

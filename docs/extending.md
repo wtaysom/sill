@@ -387,8 +387,8 @@ order.
 
 | Var                          | Default | Purpose |
 |------------------------------|---------|---------|
-| `SILL_EPISODIC_MEMORY_PATH`  | unset   | Path to the episodic-memory CLI binary. Unset = spontaneous-recall skips episodic. |
-| `PERSONAL_SUPERPOWERS_DIR`   | `~/.config/superpowers` | Where archived conversations live, for episodic recall. |
+| `SILL_EPISODIC_MEMORY_PATH`  | unset   | Not needed: unset, spontaneous-recall finds the episodic-memory plugin where Claude Code records it. Set it to the file `cli/episodic-memory` inside the plugin (or the plugin's folder) to use another copy, or to `off`. Read from the hook's own environment, not from `backend/.env`. See [conversation search](conversation-search.md). |
+| `PERSONAL_SUPERPOWERS_DIR`   | `~/.config/superpowers` | The plugin's own setting for where it keeps archived conversations and its index. The hook follows it, and the plugin's `EPISODIC_MEMORY_CONFIG_DIR` and `XDG_CONFIG_HOME`, in the plugin's order. |
 
 ### Hook-specific
 
