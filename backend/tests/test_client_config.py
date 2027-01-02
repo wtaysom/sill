@@ -94,6 +94,50 @@ def test_installed_entry_point_finds_its_sibling_with_empty_path(registration):
     assert config["mcpServers"]["sill"]["command"] == str(console.with_name("sill-mcp"))
 
 
+def test_a_preview_fails_where_the_registration_would_at_a_folder_that_cannot_be_written(registration):
+    """The installer previews every registration before it starts a service. A preview that
+    only read the file passed for a ~/.codex that could not be written to, and the install then
+    stopped at its eighth step with one client registered and the other not."""
+    connect, paths, _, _ = registration
+    folder = paths["codex"].parent
+    folder.mkdir()
+    folder.chmod(0o555)
+    try:
+        if os.access(folder, os.W_OK):
+            pytest.skip("this account can write to a folder whatever its mode")
+        result = connect("codex", "--dry-run")
+    finally:
+        folder.chmod(0o755)
+    assert result.returncode == 1 and result.stdout == ""
+    assert result.stderr == (f"sill connect: {paths['codex']}: the folder {folder} cannot be written to, "
+                             "so the registration could not be saved there\n")
+    assert list(folder.iterdir()) == []
+    # A registration that is already there needs no write, and previews as it did.
+    assert connect("codex").returncode == 0
+    folder.chmod(0o555)
+    try:
+        result = connect("codex", "--dry-run")
+    finally:
+        folder.chmod(0o755)
+    assert result.returncode == 0 and "already registered" in result.stdout
+
+
+def test_the_preview_for_claude_desktop_is_as_it_was(registration):
+    """The test of the folder is for the two command-line clients. Claude Desktop's preview
+    reads its file and does not try the folder, as before."""
+    connect, paths, _, _ = registration
+    folder = paths["claude-desktop"].parent
+    folder.mkdir(parents=True)
+    folder.chmod(0o555)
+    try:
+        if os.access(folder, os.W_OK):
+            pytest.skip("this account can write to a folder whatever its mode")
+        result = connect("claude-desktop", "--dry-run")
+    finally:
+        folder.chmod(0o755)
+    assert result.returncode == 0 and result.stderr == "" and list(folder.iterdir()) == []
+
+
 def test_codex_home_override_and_dry_run_leave_home_empty(registration, tmp_path):
     connect, paths, _, _ = registration
     override = tmp_path / "custom Codex home"

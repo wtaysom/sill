@@ -52,6 +52,28 @@ Choose the client with `--client`:
 Repeat the flag to connect more than one. If you leave it out, the
 installer connects the Claude Code and Codex CLIs it finds.
 
+For Claude Code and Codex together, in every project folder you work in:
+
+```bash
+./install.sh --client claude-code --client codex --scope home
+./verify.sh
+```
+
+`--scope home` adds Sill's [hooks](#hooks-for-claude-code-and-codex) for
+every project at once, so that each prompt arrives with the memories that
+bear on it. The cost is that every prompt in every project waits for the
+recall hook before the model answers. Without it the two clients get the
+memory tools and no hooks. The memory tools reach the one store from any
+project either way.
+
+The installer's last lines say, for each client, whether the memory server
+is registered, whether the hooks are wired and in which file, and the
+command that wires them when they are not. Any command they give keeps
+what you chose: the same clients, the same scope or project, and
+`--no-seed` if you used it. Codex runs a new or changed hook only after you
+approve it. Open Codex, type `/hooks` and trust the Sill hooks (in the
+desktop app: Review hooks, or Settings > Hooks).
+
 The first install builds the database image and downloads about 1.2 GB of
 model weights, so how long it takes depends mostly on your connection. The
 installer prints the state of each service while it waits, for up to 30
@@ -59,7 +81,16 @@ minutes. If the wait ends before the download does, run the same command
 again. The installer also stores 22 starter memories about working method;
 add `--no-seed` to skip them.
 
-`./verify.sh` runs six checks and ends with `All checks passed.`
+`./verify.sh` runs six checks and ends with `All checks passed.` One of
+them reads the hook files of Claude Code and Codex. It says which of Sill's
+hooks are registered, and whether the interpreter, the script and the
+settings file each command names are there. It runs nothing that a hook
+file says. It then starts each registered hook script itself, once, on a
+made-up event, with everything the script writes sent to a temporary
+folder, and says whether the script ended cleanly. That does not show that
+a client runs the hook. If Claude Code or Codex is connected and has no
+hooks, or Codex has no approval on record for them yet, the check says what
+to do and the last line says so in place of `All checks passed.`
 
 Then quit and reopen your client so that it loads the new tools. The
 [client setup guide](docs/desktop-clients.md) covers each client's
@@ -283,13 +314,18 @@ part first and found nothing.
 You choose where they apply:
 
 ```bash
-./install.sh --hooks-for /path/to/project   # that project only (default)
-./install.sh --scope home                   # every project
+./install.sh --client claude-code --client codex --scope home                  # every project
+./install.sh --client claude-code --client codex --hooks-for /path/to/project  # that project only
 ```
+
+Hooks are wired for the clients you name with `--client`. If you leave it
+out, they are wired for the Claude Code and Codex CLIs the installer finds.
+With neither flag no hooks are wired, and the installer's last lines say so.
 
 With `--hooks-for`, hooks go into that project's
 `.claude/settings.local.json` and `.codex/hooks.json`. Other projects are
-untouched, and each new project needs its own run.
+untouched, and each new project needs its own run. Both files hold paths
+on your machine, so keep them out of version control.
 
 With `--scope home`, hooks go into `~/.claude/settings.json` and
 `~/.codex/hooks.json`, and a short instructions block is added to
@@ -299,9 +335,40 @@ the `config.toml` that Codex reads. Every prompt
 in every project then pays for a recall, and work in any project can reach
 the one store.
 
-You can use both in the same install. Existing hooks run the scripts in
-your checkout, so they pick up v0.3.2 without a change to their commands.
-`upgrade.sh` leaves home hook files alone. If you installed v0.3.0 with
+Use one or the other. With both, Codex lists every Sill hook twice and can
+run each one twice. The installer stops if you give it both flags, and it
+leaves out a project's Codex file when your home file already holds all of
+Sill's hooks. If the home file holds only some of them, the project still
+gets its file, and the last lines name the hooks that are then in both.
+
+Codex runs a new or changed hook only after you approve it. Open Codex,
+type `/hooks` and trust the Sill hooks (in the desktop app: Review hooks,
+or Settings > Hooks). For a project, trust the project in Codex first:
+until then Codex does not load its hooks at all.
+
+If a hook file already holds hooks of your own, the installer adds Sill's
+and keeps yours as they are. If a Codex file holds Sill hooks from an
+earlier install that differ from this version's, or commands that name
+Sill's hook scripts in some other form, the installer leaves it alone and
+says so. A file it cannot read as JSON, or one that has the same key twice
+in one object, is named with the line, and nothing in it is changed. A
+home hook file that is a link stays a link: the file it points to gets the
+hooks. A project's hook file is never written through a link that leads out
+of the project. A file it cannot write, or one marked read-only, is named
+as well, and the rest of the install goes on.
+
+`./verify.sh` reads the home files. For a project, run
+`./verify.sh --hooks-for /path/to/project`. It says which Sill hooks are
+registered, whether what each command names is there, and how many Codex
+has no approval on record for. It runs none of the commands in those files.
+It starts Sill's own hook scripts once each, which shows that they start
+and end cleanly under their interpreter, and does not show that a client
+runs them. The installer's last lines give the `./verify.sh` command that
+fits the install you ran.
+
+Existing hooks run the scripts in your checkout, so they pick up v0.3.2
+without a change to their commands. `upgrade.sh` leaves home hook files
+alone. If you installed v0.3.0 with
 `--scope home` and a different `CODEX_HOME`, move the Sill entries from
 `~/.codex/hooks.json` into `$CODEX_HOME/hooks.json` by hand. Keep any
 other hooks in both files.
@@ -316,7 +383,10 @@ these in order.
 
 `--hooks-only` skips the rest of the upgrade. If the output says
 `Leaving … untouched`, review the proposed changes. To accept them, add
-`--force-hooks` to the second command. Sill keeps other hooks and settings
+`--force-hooks` to the second command. If it says instead that the file
+holds commands for Sill's hook scripts in another folder, remove those by
+hand first: `--force-hooks` would add this version's hooks beside them.
+Sill keeps other hooks and settings
 such as `env SILL_RECALL_QUIET=1` before a hook command. In Codex CLI,
 use `/hooks` to review and approve changed commands.
 [Harness adapters](docs/adapters.md) explains hook trust.
@@ -432,6 +502,8 @@ the Sill entry from each.
 | It waits a long time on `embeddings`. | The first start downloads the model. If the wait ends first, run the same install command again. |
 | Port 5432 is already in use. | Set `POSTGRES_PORT` in `backend/.env` before installing. |
 | Your client does not show the tools. | Quit and reopen it, then check that client's section of the [client setup guide](docs/desktop-clients.md). |
+| A prompt shows `[sill] Store recall failed`. | Most often Sill's database is not answering. Start Docker (Docker Desktop or OrbStack), then run `./verify.sh`. After the computer restarts, the containers start again once Docker itself is running, unless you stopped them or changed their restart setting. |
+| Claude Code or Codex does not recall on a prompt. | Run `./verify.sh`, with `--hooks-for /path/to/project` if the hooks are in one project and `--no-seed` if you installed with it. Its fourth check says which hooks are registered, whether their scripts start, and how many Codex has no approval on record for. Whether Codex is waiting for you to trust a hook again shows in Codex, under `/hooks`. |
 
 To see the state of the services and what one of them logged:
 

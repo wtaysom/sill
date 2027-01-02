@@ -25,6 +25,30 @@ connect several clients to this checkout in one run. Without that flag,
 the installer selects the Claude Code and Codex CLIs it detects on
 `PATH`. For desktop-only setup, select the client explicitly.
 
+For Claude Code and Codex together, in every project folder you work in:
+
+```bash
+./install.sh --client claude-code --client codex --scope home
+./verify.sh
+```
+
+`--scope home` adds Sill's hooks for every project at once, so that each
+prompt arrives with the memories that bear on it. The cost is that every
+prompt in every project waits for the recall hook before the model answers.
+Without it the two clients get the memory tools and no hooks. The memory
+tools reach the one store from any project either way. To wire one project
+instead, replace `--scope home` with `--hooks-for /path/to/project`, and
+check it with `./verify.sh --hooks-for /path/to/project`.
+
+The installer's last lines say, for each client, whether the memory server
+is registered, whether the hooks are wired and in which file, and the
+command that wires them when they are not. They also give the `./verify.sh`
+command that fits the install you ran. Codex runs a new or changed hook
+only after you approve it. Open Codex, type `/hooks` and trust the Sill
+hooks (in the desktop app: Review hooks, or Settings > Hooks). For a
+project, trust the project in Codex first: until then Codex does not load
+its hooks at all.
+
 The installer puts the Sill commands in a pipx environment if pipx is
 available. Otherwise it uses a virtual environment under
 `~/.local/share/sill-venv` and links the commands into `~/.local/bin`. Add
@@ -41,9 +65,18 @@ docker compose -f backend/docker-compose.yml ps
 ```
 
 `verify.sh` checks the services and schema, an MCP handshake over stdio, the
-seed, and hook and adapter fixtures. If you chose `./install.sh --no-seed`,
-use `./verify.sh --no-seed` as well. A passing smoke check means you can
-move on to testing the tools inside your client.
+seed, the hook files of Claude Code and Codex, and adapter fixtures. If
+you chose `./install.sh --no-seed`, use `./verify.sh --no-seed` as well. A
+passing smoke check means you can move on to testing the tools inside your
+client. When Claude Code or Codex is connected and has no hooks, or Codex
+has no approval on record for them yet, the last line says so in place of
+`All checks passed.` and the fourth check says what to do.
+
+The fourth check reads those hook files and runs nothing they say. It
+starts each registered Sill hook script itself, once, on a made-up event,
+and says whether it ended cleanly. That shows the scripts start and end
+cleanly under their interpreter. It does not show that a client runs them:
+the next section says how to see that.
 
 ## Connect your client
 
@@ -52,6 +85,10 @@ the client lists the Sill memory tools and allow the selected calls if
 prompted. Claude Code uses `~/.claude.json`. For each app's registry,
 permissions, and connection checks, follow the
 [client setup guide](../desktop-clients.md).
+
+If you wired hooks, send any prompt in Claude Code: a line that begins
+`[TIME]` shows that the prompt hook ran. In Codex, `/hooks` lists the Sill
+hooks and whether each is trusted.
 
 ## Remember and recall
 

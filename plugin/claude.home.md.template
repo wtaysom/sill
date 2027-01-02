@@ -27,12 +27,16 @@ before it's worth keeping.
 **How to turn it off.**
 - *For this session only:* nothing to do — the injected context is passive
   background; simply don't rely on it.
-- *Narrow it to specific projects instead:* re-run
-  `./install.sh --scope project --hooks-for <path>` for just the projects
-  you want, then remove the home-scope entries below.
+- *Narrow it to specific projects instead:* first remove the Sill entries
+  from `~/.claude/settings.json` and `~/.codex/hooks.json`, as under
+  *Everywhere* below. Then run `./install.sh --hooks-for <path>` once for
+  each project you want, and delete this block. Keep to that order: while
+  the home Codex file holds all of Sill's hooks, the installer leaves a
+  project's Codex file unwritten, and removing the home entries afterwards
+  would leave Codex with no hooks at all.
 - *Everywhere:* remove the Sill entries from `~/.claude/settings.json` and
   `~/.codex/hooks.json` (each command points at a path ending in
-  `sill-plugin/hooks/<name>.py` — grep for `sill-plugin` to find them), and
+  `plugin/hooks/<name>.py` — grep for `plugin/hooks/` to find them), and
   delete this block from this file. `./uninstall.sh` in the Sill checkout
   removes the containers and package but deliberately leaves the MCP
   server entries in `~/.claude.json` / `~/.codex/config.toml` alone,

@@ -143,6 +143,23 @@ def _commit(path: Path, original: tuple[bytes, os.stat_result] | None, rendered:
         os.close(directory)
 
 
+def _check_writable(path: Path) -> None:
+    """Fail a preview where the registration itself would fail: at a folder that cannot be written to.
+
+    The installer previews every registration before it starts a service. A
+    preview that only read the file let an install run to its eighth step and
+    stop there, with one client registered and the other not. Asked of Claude
+    Code and Codex; the preview for Claude Desktop is as it was.
+    """
+    folder = path.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    if not folder.is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        raise ClientConfigError(
+            f"{path}: the folder {folder} cannot be written to, so the registration could not be saved there"
+        )
+
+
 def _is_legacy(entry: dict, client: str) -> bool:
     if entry.get("command") != "sill-mcp":
         return False
@@ -262,6 +279,8 @@ def register_client(client: str, env_file: Path, command: Path, *,
         if rendered is None:
             return "already registered"
         if dry_run:
+            if client != "claude-desktop":
+                _check_writable(path)
             return "would register"
         _commit(path, original, rendered.encode("utf-8"))
         return "registered"

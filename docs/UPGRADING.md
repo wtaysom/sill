@@ -135,7 +135,8 @@ hooks. It prints how many migrations are pending.
    starts a new worker, and waits for each to be healthy.
 9. Checks the running version and updates the selected client entries.
    With `--hooks-for`, it writes each [hook file](#hooks) marked
-   `DRY: would refresh`. It then runs `./verify.sh --no-seed`.
+   `DRY: would refresh`. It then runs `./verify.sh --no-seed --no-hooks`
+   and prints the `./verify.sh` command that checks the hooks.
 
 The last line names the version, the number of migrations applied and the
 backup file. Restart your clients and any tunnel you closed, repeat the
@@ -362,6 +363,10 @@ They pick up the new code even if their commands stay the same.
   change which Python runs the hook or remove arguments after the script
   name. To accept the changes, run
   `./upgrade.sh --hooks-for /path/to/project --hooks-only --force-hooks`.
+  If the report says the file holds commands for Sill's hook scripts in
+  another folder, left by a checkout that has since moved, remove those
+  by hand first: `--force-hooks` would leave them and add this version's
+  hooks beside them.
   For other projects, [refresh one at a time](../README.md#hooks-for-claude-code-and-codex).
 - **Home hooks.** `--scope home` is an installer option. The upgrade
   leaves home hook files alone. If v0.3.0 put Sill hooks in

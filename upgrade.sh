@@ -41,6 +41,13 @@ while (( $# )); do
   esac
 done
 if (( FORCE_HOOKS || HOOKS_ONLY )) && [[ -z "$HOOKS_FOR" ]]; then fail "--hooks-only/--force-hooks requires --hooks-for"; fi
+# The home folder is not a project: its .codex is the folder Codex keeps its
+# own hooks.json in, so a refresh there would write hooks for every project.
+# install.sh refuses it for the same reason.
+if [[ -n "$HOOKS_FOR" && -d "$HOOKS_FOR" ]] &&
+   [[ "$(cd "$HOOKS_FOR" >/dev/null && pwd -P)" == "$(cd "$HOME" >/dev/null && pwd -P)" ]]; then
+  fail "--hooks-for names your home folder, which is not a project. Nothing was changed. The upgrade leaves home hook files alone; they are written by ./install.sh --scope home."
+fi
 sill_require_python || exit 1
 if (( SCHEMA_ONLY )) && (( HOOKS_ONLY || ${#CLIENTS[@]} )); then fail "--schema-only cannot register clients or combine with --hooks-only"; fi
 if (( SCHEMA_ONLY )) && [[ -n "$HOOKS_FOR" ]]; then fail "--schema-only cannot refresh hooks"; fi
@@ -51,10 +58,11 @@ refresh_hooks() {
   py="$(sill_python)" || return 1
   if (( FORCE_HOOKS )); then flags[${#flags[@]}]=--force; fi
   if (( DRY_RUN )); then flags[${#flags[@]}]=--dry-run; fi
+  # --project: a project's hook file is never written through a link that leads out of the project.
   python3 "$SILL_DIR/scripts/install_hooks.py" "$SILL_DIR/plugin/codex.hooks.json.template" \
-    "$target/.claude/settings.local.json" "$SILL_DIR/plugin" "$py" "$SILL_ENV_FILE" ${flags[@]+"${flags[@]}"} "$@"
+    "$target/.claude/settings.local.json" "$SILL_DIR/plugin" "$py" "$SILL_ENV_FILE" --project "$target" ${flags[@]+"${flags[@]}"} "$@"
   python3 "$SILL_DIR/scripts/install_hooks.py" "$SILL_DIR/plugin/codex.hooks.json.template" \
-    "$target/.codex/hooks.json" "$SILL_DIR/plugin" "$py" "$SILL_ENV_FILE" --codex ${flags[@]+"${flags[@]}"} "$@"
+    "$target/.codex/hooks.json" "$SILL_DIR/plugin" "$py" "$SILL_ENV_FILE" --codex --project "$target" ${flags[@]+"${flags[@]}"} "$@"
 }
 # v0.2 ran on defaults with no backend/.env. Registrations and hook commands
 # name that file, so it must exist; an empty one means the same defaults.
@@ -64,6 +72,18 @@ ensure_env_file() {
   printf 'Created an empty private %s; this install ran on defaults without one.\n' "$SILL_ENV_FILE"
 }
 if (( HOOKS_ONLY )); then
+  # Without a Sill environment the hook commands would name plain python3,
+  # which has none of Sill's packages: the four hooks that read the store
+  # would then fail on every call.
+  if [[ -z "${SILL_PYTHON:-}" ]] && ! sill_backend_bin_dir >/dev/null 2>&1; then
+    fail "No Sill environment was found on this machine, so there is no interpreter for the hooks to run under. Nothing was changed. Install first: $SILL_DIR/install.sh"
+  fi
+  # An interpreter named with SILL_PYTHON is taken at its word only as far as
+  # it can carry the hooks: Python 3.10 or newer, with Sill's packages.
+  hook_py="$(sill_python)" || fail "SILL_PYTHON names no program that can be run. Nothing was changed."
+  if ! "$hook_py" -c 'import sys; import dotenv; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+    fail "$hook_py cannot run Sill's hooks: it is older than Python 3.10 or has none of Sill's packages. Nothing was changed. Install first: $SILL_DIR/install.sh"
+  fi
   if (( ! DRY_RUN )); then ensure_env_file; fi
   refresh_hooks
   exit 0
@@ -269,8 +289,16 @@ if (( ! SCHEMA_ONLY )); then
   "$SILL_DIR/verify.sh" --runtime-only --no-seed
   register_clients
   if [[ -n "$HOOKS_FOR" ]]; then refresh_hooks; fi
-  if (( ! NO_VERIFY )); then "$SILL_DIR/verify.sh" --no-seed; fi
+  # The upgrade's own result does not depend on the clients' hook files.
+  if (( ! NO_VERIFY )); then "$SILL_DIR/verify.sh" --no-seed --no-hooks; fi
   sill_check_database_identity
+  # --no-seed, as in the upgrade's own check above: a store that was installed
+  # without the seed would stop plain ./verify.sh before it reached the hooks.
+  if [[ -n "$HOOKS_FOR" ]]; then
+    printf 'To check the hooks as they are now wired: ./verify.sh --no-seed --hooks-for %q\n' "$HOOKS_FOR"
+  else
+    printf 'To check the hooks as they are now wired: ./verify.sh --no-seed\n'
+  fi
   printf 'Restart Claude Code/Codex sessions and fully quit/reopen Claude Desktop when selected, then resume the paused beat schedule.\n'
 fi
 printf 'Upgrade complete: version %s; %s migrations applied. Backup: %s\n' "$(sill_checkout_version)" "$pending" "$backup"
