@@ -246,6 +246,8 @@ jobs:
       # both a name and a quoted phrase bringing in a memory absent from
       # ordinary recall. The job tests each switch alone and both together.
       # hook/shown.json records what an assistant would see for each message.
+      # Last, the installed `sill identity set` writes an identity card and the
+      # hook must tell the next prompt who the session is, under both payloads.
       - name: Required upgrade rehearsal from a v0.3.0 install with memories in it
         run: python -I .github/scripts/v03_upgrade_rehearsal.py "${RUNNER_TEMP}/sill-v03-upgrade-evidence" "${{ matrix.arch }}"
       - name: Save installer, upgrade, MCP, container and hook evidence

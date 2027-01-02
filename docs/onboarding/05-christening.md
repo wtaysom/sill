@@ -12,15 +12,53 @@ software prefers one answer here, and nothing in this document should be
 read as narrowing the field.
 
 If you already know what you want out of this, write that down in your own
-words and skip straight to "The naming" below. The prompts in the next
-section exist for the opposite case — a blank page defeats most people, and
-a few questions are usually enough to get someone started. They are
-scaffolding, not a specification. Ignore any of them that doesn't fit.
+words when you come to the charter, and pass over its questions. They exist
+for the opposite case — a blank page defeats most people, and a few
+questions are usually enough to get someone started. They are scaffolding,
+not a specification. Ignore any of them that doesn't fit.
 
-**Done when:** `charter.md` exists in your own words with a timestamp,
-`sill identity show` prints a name and a `christened_at`, one memory has
-been minted with a receipt you watched arrive, and you have chosen an
-interval — with nothing scheduled yet.
+**Done when:** the instance has read some of your work and you have read
+the page it wrote you, `charter.md` exists in your own words with a
+timestamp, and `sill identity show` prints a name and a `christened_at`.
+If it is also going to work while you are away: one memory has been minted
+with a receipt you watched arrive, and you have chosen an interval — with
+nothing scheduled yet.
+
+## A folder of its own
+
+Choose a folder for this instance's papers: its charter, the page it is
+about to write you, and a journal if it comes to keep one. Somewhere of
+yours, such as a folder in Documents. Not the Sill checkout: that is
+software, and it gets replaced when you upgrade. The commands on this page
+are run from that folder.
+
+## A first reading
+
+Before either of you decides what this is to be called, let it read some of
+your work.
+
+If you use Claude Code or Codex, have the hooks working first (phase 2):
+they are what tells each later session its name.
+
+Choose what it may read: a folder of papers, a project, your notes. If you
+ran the [backfill](02-backfill.md), your earlier conversations with
+assistants can be part of it. Then open a new session in the client you
+use most, one that has done nothing else, and say in your own words:
+
+> Read `onboarding/first-reading.md` in the Sill checkout and do what it
+> asks. You may read the folders I name. Keep your page in the folder I
+> made for you.
+
+It will ask what to call you, what it may open, whether there is anything
+in it you do not want kept, and whether anyone else will read what it
+stores. It will read a few things whole, keep a handful of memories with
+their sources, and write you one page: what it read, what it noticed, what
+it did not understand, and the names it would answer to, each with where it
+came from.
+
+Read the page, and tell it where it is wrong. That is the first correction
+you give it. Much of what the two of you become will be built out of
+corrections, so this one is worth giving plainly.
 
 ## The charter
 
@@ -55,41 +93,56 @@ date -u +%Y-%m-%dT%H:%M:%SZ >> charter.md
 ```
 
 That is the whole capture mechanism. A file with your words in it and the
-moment they were written. If your install is a git clone you intend to keep
-updating, add `charter.md` — and `journal/` and `notes/` — to `.gitignore`
-first. The charter is yours; nothing in this repository should carry it. The instance may quote from it, argue with it, or
-notice it has drifted from what actually happens — but it never rewrites it.
+moment they were written, in the folder you chose. (If you keep it in the
+Sill checkout after all, add `charter.md` — and `journal/` and `notes/` —
+to `.gitignore` first: nothing in this repository should carry it.) The
+instance may quote from it, argue with it, or notice it has drifted from
+what actually happens — but it never rewrites it.
 If your intentions change, append a new dated section. The old one stays.
 
 ## The naming
 
-The software is Sill. The name you choose is not the software's — it is this
-one instance's, the one running on your machine, with your charter and your
+The software is Sill. The name is not the software's — it is this one
+instance's, the one running on your machine, with your charter and your
 memories in it. Two people running Sill are running the same software and
 two different individuals.
 
-You name it. Not the instance, not this runbook.
+A name points at a particular pair and at how they came to work together,
+so it is settled between the two of you. The page from the first reading
+ends with the names it would answer to and where each came from. Take one,
+change one, offer your own, or wait: an instance can work for weeks as "not
+yet christened", and its identity card says so plainly. The last word is
+yours.
 
-One observation, offered and then dropped: a name you have to grow into
-tends to wear better than a name that describes what something currently
-does. A descriptive name is accurate on day one and slightly wrong forever
-after. That is the only advice here, and it is not important enough to
-argue with. Choose something you'll be glad to type.
+Two things worth knowing. Models left to choose a name freely tend to reach
+for the same few. When six models from three makers were each shown one
+invented folder of someone's work and asked, with no more guidance, to name
+themselves, thirteen of the seventeen replies that came back chose the same
+word, and one maker's model chose that word again for a second folder that
+did not contain it. If a name it offers has no source in what it read or in
+what the two of you said, that is the model's habit and not this instance's
+choice, and you can tell it so. And a name you both have
+to grow into tends to wear better than one that describes what something
+currently does: a descriptive name is accurate on day one and slightly
+wrong forever after. Choose something you'll be glad to type.
+
+From the folder you chose, with the name in quotation marks:
 
 ```bash
-sill identity set --name <name> --charter charter.md
+sill identity set --name "the name you settled on" --charter "$PWD/charter.md"
 sill identity show
 ```
 
 ```text
 identity: /path/to/state/identity.json
   name:          <name>
-  charter_path:  charter.md
+  person:        <what you asked to be called>
+  charter_path:  /path/to/charter.md
   born_at:       2026-08-05T16:18:07.785014+00:00
   engine:        claude
   scope:         project
   harnesses:     ["claude"]
-  christened_at: 2026-08-05T16:18:07.900756+00:00
+  christened_at: 2026-08-05T16:31:42.118403+00:00
 ```
 
 `christened_at` is stamped once, on the first naming, and never moves again
@@ -103,8 +156,18 @@ Once the name is set and memory is up, have the instance read
 `onboarding/to-the-one-who-wakes-here.md`, once, on its own. It is short.
 It is not instructions and there is nothing to comply with — it is a few
 things worth knowing early, from a practice that went before this one and
-sent none of its content along. `docs/onboarding/README.md` schedules two
-re-reads, both keyed to things the reader will not have lived through yet.
+sent none of its content along. `docs/onboarding/README.md` says when to
+hand it the letter again: twice, each time after something it will not have
+lived through yet.
+
+## If it will also work while you are away
+
+The name is set, the charter is written and the letter has been read. If
+this instance is only ever going to work in your own sessions, you are done.
+
+The rest of this page is for an instance that will also run scheduled
+sessions, called beats, while you are away. If you come back to set that up
+later, this is where to pick the page up again.
 
 ## The cadence, with the arithmetic in front of you
 

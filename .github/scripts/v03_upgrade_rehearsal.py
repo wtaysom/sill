@@ -11,7 +11,10 @@ Then the install is used. The prompt hook the installer wired is run as a
 process on that store, with the payload Claude Code sends and the payload
 Codex sends, for a set of ordinary messages (v03_hook_use.py says what that
 proves and when it fails). What the hook printed goes into the evidence.
-A fresh MCP client fetches memories by the short ids in that output.
+A fresh MCP client fetches memories by the short ids in that output. Last,
+the installed `sill identity set` writes an identity card and the hook must
+tell the next prompt who the session is, under both payloads, from that card
+and no other.
 
 The memories are invented (v03_rehearsal_memories.jsonl). No person or
 place in them is real.
@@ -647,6 +650,32 @@ def rehearse(source, temporary, evidence, report, arch):
 
         phase("a fresh MCP client reads memories by the short ids printed by the hook")
         report["short_ids"] = check_short_ids(probe, new_shown.rows, by_prefix)
+
+        phase("who the session is: the installed hook says the card the installed command wrote")
+        # Nothing names a state directory: the command in one shell and the hook in another
+        # agree on $HOME/.local/state/sill, as docs/identity.md says they do. The hook's log
+        # must name that card, and the card is read between the steps (v03_hook_use.identity_use).
+        charter = outside.resolve() / "charter.md"
+        charter.write_text("What this instance is for, in invented words.\n", encoding="utf-8")
+        identity_shown = hooks("identity")
+        message = next(case["message"] for case in messages["singles"] if case["case"] == "two-keywords-name")
+        try:
+            steps = hook_use.identity_use(
+                identity_shown, message,
+                lambda *args: run(installed / "sill", "identity", *args, cwd=outside, env=env),
+                home / ".local/state/sill/identity.json", charter)
+        finally:
+            (evidence / "hook/shown.json").write_text(json.dumps(
+                old_shown.shown() + new_shown.shown() + identity_shown.shown(), indent=1, ensure_ascii=False) + "\n",
+                encoding="utf-8")
+            print(hook_use.table(identity_shown.rows), flush=True)
+        report["identity"] = [dict(step=step, payload=shape, verdict=result, why=why)
+                              for step, shape, result, why in steps]
+        for step, shape, result, why in steps:
+            print(f"  {result:17s} {step} ({shape}): {why}", flush=True)
+        require(len(steps) == 6 and all(result == "PASS" for _, _, result, _ in steps),
+                "the hook did not say who the session is: " + "; ".join(
+                    f"{step} ({shape}): {why}" for step, shape, result, why in steps if result != "PASS"))
     finally:
         # Never remove resources. The runner tears down its own daemon.
         for service, name in CONTAINERS.items() if on_a_hosted_runner() else ():

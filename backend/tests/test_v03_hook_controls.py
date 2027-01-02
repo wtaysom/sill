@@ -104,7 +104,7 @@ def test_the_refused_run_is_pointed_at_a_held_port_and_graded_as_a_refusal(tmp_p
         reserved.getsockname.return_value = ("127.0.0.1", 6137)
         monkeypatch.setattr(use, "socket", sockets)
 
-    def run_hook(command, payload, env, project, transcript, log_dir, *, refused=False):
+    def run_hook(command, payload, env, project, transcript, log_dir, *, refused=False, identity=False):
         held = None
         if refused:
             target = Path(command.split()[1].split("=", 1)[1])

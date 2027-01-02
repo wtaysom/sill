@@ -44,13 +44,18 @@ ALL_HOOKS = sorted(p.name for p in HOOKS_DIR.glob("*.py"))
 
 # name -> (payload, env_extra). Chosen to reach at least one write call where
 # the hook has one, not just the shortest early-exit branch.
+# The identity card every hook below is run with. attribution-check.py and
+# response-patterns.py take the two names they look for from it and ship none,
+# so a payload that names someone names one of these. Invented, like the rest.
+CARD = {"name": "Wren", "person": "Hester"}
+
 PAYLOADS: dict[str, tuple[dict, dict]] = {
     "attribution-check.py": (
         {
             "hook_event_name": "PreToolUse",
             "tool_name": "mcp__sill__remember",
             "tool_input": {
-                "content": "William wrote this finding and I concluded it held up.",
+                "content": "Hester wrote this finding and I concluded it held up.",
             },
         },
         {},
@@ -125,6 +130,9 @@ def run(hook_name: str, payload: dict, env_extra: dict, tmp_path: Path) -> subpr
     log_dir = tmp_path / "sill-log-does-not-exist"  # deliberately never created
     project_root = tmp_path / "project"
     project_root.mkdir(exist_ok=True)
+    state_dir = tmp_path / "sill-state"
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "identity.json").write_text(json.dumps(CARD), encoding="utf-8")
 
     env = {
         **os.environ,
@@ -138,6 +146,7 @@ def run(hook_name: str, payload: dict, env_extra: dict, tmp_path: Path) -> subpr
         "POSTGRES_PORT": "1",
         "SILL_INSIGHT_DETECT": "0",
         "SILL_PROJECT_ROOT": str(project_root),
+        "SILL_STATE_DIR": str(state_dir),
         **env_extra,
         # SILL_LOG_DIR always wins: it's the one variable this test exists
         # to point at a nonexistent directory.
@@ -161,6 +170,17 @@ def test_hook_exits_zero_when_log_dir_missing(hook_name, tmp_path):
         f"{hook_name} exited {r.returncode} with SILL_LOG_DIR missing.\n"
         f"stdout: {r.stdout}\nstderr: {r.stderr}"
     )
+
+
+def test_the_attribution_payload_names_someone_on_the_card_and_is_flagged_with_no_log_dir(tmp_path):
+    """The payload above reaches the hook's log write only because it is flagged.
+    Its name is one the card gives, so this also shows the card was found."""
+    payload, env_extra = PAYLOADS["attribution-check.py"]
+    r = run("attribution-check.py", payload, env_extra, tmp_path)
+    assert r.returncode == 0 and r.stderr == "", r.stderr
+    out = json.loads(r.stdout)
+    assert out["systemMessage"] == "[attribution-check] 2 attribution claim(s)"
+    assert '[person-attribution] "Hester wrote"' in out["hookSpecificOutput"]["additionalContext"]
 
 
 def test_every_hook_file_is_covered_by_the_glob():
@@ -257,7 +277,8 @@ def test_prompt_hook_rejects_deep_payload_before_session_activity(prompt_hook):
 @pytest.mark.parametrize("cwd", [5, None, ["a", "list"], {"a": "map"}, True])
 def test_prompt_hook_exits_zero_when_cwd_is_not_text(cwd, tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "SILL_"))}
-    env.update(SILL_DB_CONTAINER="sill_test_nonexistent_zzz", SILL_LOG_DIR=str(tmp_path))
+    env.update(SILL_DB_CONTAINER="sill_test_nonexistent_zzz", SILL_LOG_DIR=str(tmp_path),
+               SILL_STATE_DIR=str(tmp_path / "state"))     # nobody's identity card
     r = subprocess.run(
         [sys.executable, str(HOOKS_DIR / "spontaneous-recall.py")],
         input=json.dumps({"prompt": "hello there my friend", "cwd": cwd}),
