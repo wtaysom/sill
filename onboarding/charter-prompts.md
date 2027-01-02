@@ -74,7 +74,7 @@ Then point the identity card at it, which is also where the name is set —
 see `docs/onboarding/05-christening.md`:
 
 ```bash
-sill identity set --name <name> --charter charter.md
+sill identity set --name "the name you settled on" --charter "$PWD/charter.md"
 ```
 
 If your intentions change later, append a new dated section. Never edit the

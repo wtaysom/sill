@@ -266,6 +266,15 @@ shows `msg #2 this session · 7h 14m since your last message.` The
 assistant sees the same count and gap as `typed user message #2 this
 session · 7h 14m since the previous typed message.`
 
+Once your instance has an [identity card](docs/identity.md) with a name
+or your name in it, the assistant's context opens with one more line,
+ahead of the `[TIME]` line, such as `[IDENTITY] You are Ada, the Sill
+instance that works with Grace. Your charter: /home/grace/notes/charter.md.`
+It is read from the card at every prompt, so every session that Sill's
+hooks reach knows its name, what to call you and where its charter is.
+Which sessions those are is the choice further down: one project, or
+every project. Your terminal summary does not show it.
+
 Your summary shows relative ages. The assistant sees the local date
 Sill stored each memory (`stored=2026-12-26`), when available.
 `on="..."` quotes the part of a long message, name or phrase that

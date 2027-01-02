@@ -5,6 +5,7 @@ default names and ports. These tests hold the parts that decide pass or fail
 from what it observed, the invented memories it stores, and the guard that
 keeps it off anyone's machine.
 """
+import ast
 import gzip
 import json
 from pathlib import Path
@@ -310,6 +311,35 @@ def test_its_script_runner_refuses_off_a_hosted_runner_too(rehearsal, tmp_path, 
     with pytest.raises(RuntimeError, match="GitHub-hosted runner"):
         rehearsal["script"](program, tmp_path, {}, tmp_path, "log", tmp_path, 5)
     assert not marker.exists()
+
+
+def test_the_rehearsal_ends_by_having_the_installed_hook_say_who_the_session_is():
+    """The graders of this phase are tested in test_identity_line.py. They prove nothing if the
+    rehearsal stops calling them, and with the phase deleted whole every offline test still passed."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    rehearse, = [node for node in ast.parse(source).body
+                 if isinstance(node, ast.FunctionDef) and node.name == "rehearse"]
+    calls = sorted((node for node in ast.walk(rehearse) if isinstance(node, ast.Call)),
+                   key=lambda node: (node.lineno, node.col_offset))
+
+    def named(call, name):
+        return getattr(call.func, "id", None) == name or getattr(call.func, "attr", None) == name
+
+    phases = [(call.lineno, call.args[0].value) for call in calls
+              if named(call, "phase") and isinstance(call.args[0], ast.Constant)]
+    line, last = phases[-1]
+    assert last == "who the session is: the installed hook says the card the installed command wrote"
+    used, = [call for call in calls if named(call, "identity_use")]
+    assert used.lineno > line, "the phase is announced, then run"
+    asked = " ".join(ast.get_source_segment(source, used).split())
+    assert 'run(installed / "sill", "identity", *args, cwd=outside, env=env)' in asked, "the installed command"
+    assert 'home / ".local/state/sill/identity.json"' in asked, "the place the documents give, with nothing set"
+    assert "identity_shown" in asked and "charter" in asked
+    required = [" ".join(ast.get_source_segment(source, call).split()) for call in calls
+                if named(call, "require") and call.lineno > used.lineno]
+    assert any('len(steps) == 6 and all(result == "PASS" for _, _, result, _ in steps)' in text for text in required), \
+        "and the job fails unless all six steps passed"
+    assert 'hooks("identity")' in source and 'report["identity"]' in source
 
 
 def test_the_workflow_runs_it_with_the_tag_it_starts_from():

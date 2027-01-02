@@ -18,6 +18,20 @@ patterns:
 Warning message shown when pattern matches.
 Can include {matched} placeholder for the matched text.
 
+A pattern can ask for one of the two names on the identity card: {instance}
+is the name the instance was given, {person} what its person is called. Each
+is filled in as literal text when the rules are loaded (_identity.py, the
+card reader `sill identity` and the prompt hook use). A pattern that asks
+for a name the card does not have is left out, so a rule file names nobody
+and still fires on the right names in each home. No card, or a card that
+cannot be read, leaves the patterns that ask for no name. A rule left with
+no pattern at all is left out by itself: every other rule runs, and so do
+the two checks below that are not rules (see load_rules and main).
+
+When the instance's name is the end of its person's ("Lee" and "Jane Lee"),
+"lee said" is found inside "jane lee said". That is one claim, and the longer
+match is the one reported (see _whole_claim), as attribution-check.py does.
+
 The two deliberate-mint checks below (has_remember_call,
 session_has_deliberate_mint) read the session transcript, which has a
 different schema per harness — Claude Code's assistant/tool_use blocks vs
@@ -65,6 +79,23 @@ def _load_harness():
 
 
 _harness = _load_harness()
+
+
+def _load_identity():
+    """_identity.py, which reads the two names from the identity card. None if
+    it cannot be loaded: a pattern that asks for a name is then left out."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_sill_identity", Path(__file__).resolve().parent / "_identity.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+_identity = _load_identity()
+NAME_PLACEHOLDERS = ("{instance}", "{person}")
 
 
 def log(message: str):
@@ -179,13 +210,48 @@ def parse_frontmatter(content: str) -> tuple[dict, str]:
     return frontmatter, body
 
 
-def load_patterns() -> list[dict]:
-    """Load all enabled pattern definitions."""
+class _CardNames:
+    """The two names on the identity card, read the first time a pattern asks
+    for one and once at most. A rules directory that asks for no name never
+    touches the card."""
+
+    def __init__(self):
+        self._names = None
+
+    def fill(self, regex: str) -> str | None:
+        """`regex` ready to search with, or None for a pattern to leave out: one
+        that asks for a name the card does not have, or that could not be
+        filled in. A pattern with no placeholder comes back as it is."""
+        if not isinstance(regex, str) or not any(placeholder in regex for placeholder in NAME_PLACEHOLDERS):
+            return regex
+        try:
+            if self._names is None:
+                # check_patterns() searches the reply in lower case, so a name goes in
+                # lowered the same way. A name whose lower case is more than a change
+                # of case (a capital dotted I) would otherwise never be found.
+                self._names = tuple(name.lower() for name in _identity.names())
+            return _identity.fill(regex, *self._names)
+        except Exception:       # _identity is None, or broken: there are no names
+            self._names = ("", "")
+            return None
+
+
+def load_rules() -> tuple[list[dict], int]:
+    """(the enabled rules that have a pattern to look for, how many more were
+    left out because every pattern of theirs asks for a name the identity
+    card does not have).
+
+    The count is for main(). A rule left out for want of a name is still a
+    rule the person wrote: the hook's own two checks must run as they would
+    have run with it loaded.
+    """
     patterns = []
+    left_out = 0
 
     if not PATTERNS_DIR.exists():
-        return patterns
+        return patterns, left_out
 
+    card = _CardNames()
     for path in PATTERNS_DIR.glob("*.md"):
         try:
             content = path.read_text()
@@ -200,16 +266,37 @@ def load_patterns() -> list[dict]:
             if not pattern_list:
                 continue
 
+            named = []      # the patterns that asked for a name, as filled in
+            if isinstance(pattern_list, list):
+                filled = []
+                for written in pattern_list:
+                    regex = card.fill(written)
+                    if regex is None:
+                        continue
+                    filled.append(regex)
+                    if regex != written:
+                        named.append(regex)
+                if not filled:
+                    left_out += 1
+                    continue
+                pattern_list = filled
+
             patterns.append({
                 "name": name,
                 "patterns": pattern_list,
+                "named": named,
                 "message": message,
                 "file": path.name,
             })
         except Exception as e:
             log(f"Error loading {path.name}: {e}")
 
-    return patterns
+    return patterns, left_out
+
+
+def load_patterns() -> list[dict]:
+    """Load all enabled pattern definitions."""
+    return load_rules()[0]
 
 
 def get_response_text(data: dict) -> str:
@@ -282,6 +369,29 @@ def get_response_text(data: dict) -> str:
     return ""
 
 
+def _whole_claim(match, pattern_def: dict, text: str):
+    """The match to report for a rule, given the one its first matching pattern found.
+
+    When the instance's name is the end of its person's ("Lee" and "Jane Lee"),
+    "lee said" is found inside "jane lee said". That is one claim, and it is
+    the longer match that says whose: the same choice attribution-check.py
+    makes before a memory is stored. Only a pattern that asked for a name can
+    take a match over, and only with its own match, so a rule that asks for no
+    name reports exactly what it always did and nothing here reports more of a
+    reply than one pattern's own match.
+    """
+    best = match
+    for regex in pattern_def.get("named", ()):
+        try:
+            for other in re.finditer(regex, text, re.IGNORECASE):
+                if (other.start() <= match.start() and match.end() <= other.end()
+                        and other.end() - other.start() > best.end() - best.start()):
+                    best = other
+        except re.error:
+            continue
+    return best
+
+
 def check_patterns(text: str, patterns: list[dict]) -> list[dict]:
     """Check text against all patterns, return matches."""
     matches = []
@@ -292,6 +402,7 @@ def check_patterns(text: str, patterns: list[dict]) -> list[dict]:
             try:
                 match = re.search(regex, text_lower, re.IGNORECASE)
                 if match:
+                    match = _whole_claim(match, pattern_def, text_lower)
                     matches.append({
                         "name": pattern_def["name"],
                         "matched": match.group(0),
@@ -805,8 +916,11 @@ def main():
     if not response_text:
         sys.exit(0)
 
-    patterns = load_patterns()
-    if not patterns:
+    patterns, left_out = load_rules()
+    if not patterns and not left_out:
+        # No rule at all, as before. A rule left out because the identity card has no
+        # name for it yet is not that case: it must take nothing else with it, and the
+        # two checks below are not rules.
         log("No patterns loaded")
         sys.exit(0)
 

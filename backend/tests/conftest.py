@@ -26,6 +26,21 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 
+@pytest.fixture(scope="session")
+def _empty_state_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp("sill-state-nobody")
+
+
+@pytest.fixture(autouse=True)
+def no_identity_card_but_a_tests_own(monkeypatch, _empty_state_dir):
+    """The prompt hook reads the identity card at every prompt. Whoever runs this
+    suite may have one (~/.local/state/sill/identity.json), and a hook started by
+    a test would put their name in what it prints. Every test starts with the
+    state directory pointed at an empty one; a test about a card sets its own.
+    """
+    monkeypatch.setenv("SILL_STATE_DIR", str(_empty_state_dir))
+
+
 @pytest.fixture
 def recall_hook(monkeypatch, capsys, tmp_path):
     """Run the actual prompt hook against synthetic core and archive boundaries."""
@@ -109,6 +124,7 @@ def recall_hook(monkeypatch, capsys, tmp_path):
                 if name.startswith(("SILL_", "CLAUDE_")):
                     patch.delenv(name)
             patch.setenv("SILL_LOG_DIR", str(tmp_path))
+            patch.setenv("SILL_STATE_DIR", str(tmp_path / "sill-state"))   # no card: see the fixture above
             patch.setenv("SILL_EPISODIC_MEMORY_PATH", str(episodic_cli))
             for name, value in (settings or {}).items():
                 patch.setenv(name, value)
@@ -145,7 +161,8 @@ def prompt_hook(monkeypatch, tmp_path):
     Nothing live is behind it. Any subprocess (the database, git, a conversation
     search) raises; the hook's log, its session journal and the pattern sidecar
     live under `log_dir` in tmp_path; and the settings and session identity of
-    whoever is running the suite are taken out of the environment.
+    whoever is running the suite are taken out of the environment. The identity
+    card is looked for in `state_dir`, which does not exist until a test makes it.
     """
     hook = BACKEND_ROOT.parent / "plugin" / "hooks" / "spontaneous-recall.py"
     tree = ast.parse(hook.read_text(encoding="utf-8"))
@@ -164,6 +181,8 @@ def prompt_hook(monkeypatch, tmp_path):
     log_dir = tmp_path / "sill-log"
     log_dir.mkdir()
     monkeypatch.setenv("SILL_LOG_DIR", str(log_dir))
+    state_dir = tmp_path / "sill-state"
+    monkeypatch.setenv("SILL_STATE_DIR", str(state_dir))
     monkeypatch.setattr(subprocess, "run", refuse)
     monkeypatch.setattr(core, "full_contents", lambda ids, **kw: {})
     monkeypatch.setattr(core, "record_exposure", lambda ids, **kw: None)
@@ -185,4 +204,4 @@ def prompt_hook(monkeypatch, tmp_path):
                 assert stop.code in (0, None)
         return json.loads(printed.getvalue()) if printed.getvalue().strip() else None
 
-    return types.SimpleNamespace(head=head, run=run, log_dir=log_dir, path=hook)
+    return types.SimpleNamespace(head=head, run=run, log_dir=log_dir, state_dir=state_dir, path=hook)

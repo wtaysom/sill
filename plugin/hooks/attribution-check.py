@@ -10,9 +10,21 @@ classes:
       existing session-log file, and translates numbers in the legacy
       drift range via docs/gnomon-sessions/NUMBERING.md.
 
-  F2. Authorship / attribution patterns (you wrote, Sili said, William
-      said, your quote, I concluded, etc.). Non-verifying — flags for
-      manual check before storage.
+  F2. Authorship / attribution patterns (you wrote, your quote, I
+      concluded, and "<name> said" for the two names on the identity
+      card). Non-verifying — flags for manual check before storage.
+
+      This file names nobody. The instance's name and its person's are
+      read from the identity card each time the hook runs (_identity.py,
+      the reader `sill identity` and the prompt hook use) and put where
+      F2_PATTERNS says {instance} and {person}. A name the card does not
+      have gives no pattern; with no card, or one that cannot be read,
+      the patterns that name nobody are the ones that run.
+
+      One claim is counted once. When the instance's name is the end of
+      its person's ("Lee" and "Jane Lee"), or the two are the same, a
+      match that lies inside another pattern's match is not a second
+      claim: the longer one is reported (see check_authorship).
 
 Non-blocking. Emits systemMessage for the operator's TUI and logs every fire
 to /tmp/attribution-check.log.
@@ -59,18 +71,40 @@ def _load_harness():
 
 _harness = _load_harness()
 
+
+def _load_identity():
+    """_identity.py, which reads the two names from the identity card. None if
+    it cannot be loaded: the patterns that name nobody then run alone."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_sill_identity", Path(__file__).resolve().parent / "_identity.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+_identity = _load_identity()
+
 BEAT_RE = re.compile(r"\bbeat[s]?\s*(\d{1,3})\b", re.IGNORECASE)
 
+# {instance} is the name on the identity card and {person} what its person is
+# called there, each filled in as literal text when the hook runs (see
+# authorship_patterns). No name is written here: in anyone else's home a name
+# from the home these patterns came from would never fire, or would fire on
+# ordinary sentences about someone who happens to share it.
 F2_PATTERNS = [
-    (r"\bSili\s+(wrote|said|claimed|concluded|authored|stated|observed)\b", "Sili-attribution"),
-    (r"\bWilliam\s+(wrote|said|claimed|concluded|authored|stated|mentioned|noted|asked)\b", "William-attribution"),
+    (r"(?<!\w){instance}\s+(wrote|said|claimed|concluded|authored|stated|observed)\b", "instance-attribution"),
+    (r"(?<!\w){person}\s+(wrote|said|claimed|concluded|authored|stated|mentioned|noted|asked)\b", "person-attribution"),
     (r"\byou\s+wrote\b", "you-wrote"),
     (r"\byou\s+said\b", "you-said"),
     (r"\byour\s+quote\b", "your-quote"),
     (r"\bI\s+concluded\b", "I-concluded"),
     (r"\bI\s+wrote\b", "I-wrote"),
-    (r"\bquoted\s+William\b", "quoted-William"),
+    (r"\bquoted\s+{person}(?!\w)", "quoted-person"),
 ]
+PLACEHOLDERS = ("{instance}", "{person}")
 
 
 def log(msg: str) -> None:
@@ -122,18 +156,54 @@ def check_beat_references(content: str, drift_map: dict) -> list[str]:
     return warnings
 
 
+def authorship_patterns() -> list[tuple[str, str]]:
+    """F2_PATTERNS with the two names from the identity card in place, read now.
+
+    A pattern that asks for a name the card does not have is left out. So is
+    every pattern with a placeholder when there is no card, when the card
+    cannot be read, and when _identity.py itself could not be loaded. Never
+    raises: whatever goes wrong with the names, the rest of the check runs.
+    """
+    try:
+        name, person = _identity.names()
+    except Exception:       # _identity is None, or broken: there are no names
+        name = person = ""
+    ready: list[tuple[str, str]] = []
+    for pattern, label in F2_PATTERNS:
+        if any(placeholder in pattern for placeholder in PLACEHOLDERS):
+            try:
+                pattern = _identity.fill(pattern, name, person)
+            except Exception:
+                pattern = None
+            if not pattern:
+                continue
+        ready.append((pattern, label))
+    return ready
+
+
 def check_authorship(content: str) -> list[tuple[str, str, str]]:
-    findings: list[tuple[str, str, str]] = []
-    for pattern, name in F2_PATTERNS:
+    # Every match of every pattern: (where it starts, where it ends, its pattern's place in the list, label, text).
+    found: list[tuple[int, int, int, str, str]] = []
+    for order, (pattern, name) in enumerate(authorship_patterns()):
         for m in re.finditer(pattern, content, re.IGNORECASE):
-            start = max(0, m.start() - 40)
-            end = min(len(content), m.end() + 40)
-            context = content[start:end].replace("\n", " ")
-            if start > 0:
-                context = "…" + context
-            if end < len(content):
-                context = context + "…"
-            findings.append((name, m.group(0), context))
+            found.append((m.start(), m.end(), order, name, m.group(0)))
+    findings: list[tuple[str, str, str]] = []
+    for at, to, order, name, matched in found:
+        # One claim is counted once. With an instance called Lee and a person called Jane Lee,
+        # "Jane Lee said" holds "Lee said"; with both called Lee the two patterns find the same
+        # words. A match that lies inside another pattern's match is not a second claim: the
+        # longer is the one reported, and of two the same length the pattern listed first.
+        if any(a <= at and to <= b and (b - a > to - at or other < order)
+               for a, b, other, _, _ in found if other != order):
+            continue
+        start = max(0, at - 40)
+        end = min(len(content), to + 40)
+        context = content[start:end].replace("\n", " ")
+        if start > 0:
+            context = "…" + context
+        if end < len(content):
+            context = context + "…"
+        findings.append((name, matched, context))
     return findings
 
 

@@ -20,6 +20,19 @@ about one subject, more than the fifteen rows a recall lane returns, and the
 messages are about that subject; each name is held by two memories that say
 little else, and each quoted title by one note about something different.
 
+Last, who the session is (identity_use). The rehearsal's home has no identity
+card, so every run above must open with the [TIME] line and, where only that
+line is promised, hold nothing else. Then the installed `sill identity set`
+writes a card, from a shell that is not the project, and the installed hook
+must say it on the very next prompt under each payload: one [IDENTITY] line
+as the first line of the context, word for word what this file expects, the
+[TIME] line straight after it, and neither in the summary the person sees.
+The hook's log must name the card it read: the one the command wrote, at the
+place the documents give, and no other. The card is read between the steps:
+the person's name alone must not christen it, and the first name must, at the
+moment it is given. That is the hook finding the card the command wrote, with
+nothing set but HOME.
+
 The payloads. Claude Code's fields are the ones its hook reference lists for
 UserPromptSubmit. For Codex, the captured fixture in backend/tests/fixtures
 establishes session_id and turn_id; transcript_path, model and permission_mode
@@ -28,7 +41,7 @@ repository. No client is started here: that a client fires the hook and shows
 its text to the model is not tested by this job.
 """
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import os
@@ -65,6 +78,10 @@ LOOKUP_HEADING = ("[SPONTANEOUS RECALL] on= marks a name or phrase lookup. For u
 LONG_HEADING = ("[SPONTANEOUS RECALL] Up to 5 rows total for this long message. "
                 "on= quotes the part, name or phrase for each row. Parts without rows may still have memories.")
 LONG_NAMES = "Thursday Pettifer Monday Sorrel Marrable"
+# Who the rehearsal's instance is told it is. Invented, like everything else here.
+PERSON, NAME = "Hester Quill", "Wren"
+NO_NAME_YET = f"[IDENTITY] You are the Sill instance that works with {PERSON}. You have no name yet."
+CHRISTENED = f"[IDENTITY] You are {NAME}, the Sill instance that works with {PERSON}. Your charter: {{charter}}."
 
 
 def require(condition, message):
@@ -170,13 +187,17 @@ def memories_in(context):
     return out
 
 
-def read_output(record, *, expected_refusal=None):
+def read_output(record, *, expected_refusal=None, identity=False):
     """Fill in what a run printed, and say everything that makes it not a good run.
 
     Good: exit 0 inside the host's timeout, standard output that is one JSON object
     carrying a [TIME] line as context for UserPromptSubmit, every memory line
     readable, and the transcript left as it was. Only the deliberate refusal
     should show a failure, with a pointer to that run's log.
+
+    The context opens with the [TIME] line. Only a run that is promised an
+    [IDENTITY] line (`identity`) opens with that line instead, and then the
+    [TIME] line must come straight after it.
     """
     failures, out = [], record["stdout"]
     context = system = None
@@ -200,9 +221,14 @@ def read_output(record, *, expected_refusal=None):
             context, system = specific.get("additionalContext"), parsed.get("systemMessage")
             if specific.get("hookEventName") != "UserPromptSubmit":
                 failures.append("the output is not addressed to UserPromptSubmit")
-            if not isinstance(context, str) or not context.startswith("[TIME] "):
+            opening = context.split("\n", 2)[:2] if isinstance(context, str) else [""]
+            if identity and not opening[0].startswith("[IDENTITY] "):
+                failures.append("the context does not open with the [IDENTITY] line")
+            elif identity and not opening[-1].startswith("[TIME] "):
+                failures.append("the [TIME] line is not straight after the [IDENTITY] line")
+            elif not identity and not opening[0].startswith("[TIME] "):
                 failures.append("the context does not open with the [TIME] line")
-                context = context if isinstance(context, str) else None
+            context = context if isinstance(context, str) else None
             if not isinstance(system, str):
                 failures.append("there is no systemMessage")
                 system = None
@@ -235,7 +261,7 @@ def read_output(record, *, expected_refusal=None):
     return record
 
 
-def run_hook(command, payload, env, project, transcript, log_dir, *, refused=False):
+def run_hook(command, payload, env, project, transcript, log_dir, *, refused=False, identity=False):
     """Start the installed command as a harness does and keep everything it printed."""
     require(on_a_hosted_runner(), "the installed hook is run only on a disposable GitHub-hosted runner")
     log_dir.mkdir(parents=True)
@@ -257,7 +283,7 @@ def run_hook(command, payload, env, project, transcript, log_dir, *, refused=Fal
         "exit_code": child.returncode, "timed_out": timed_out, "stdout": out, "stderr": err,
         "log": log.read_text(encoding="utf-8", errors="replace") if log.exists() else "",
         "transcript_sha256": before, "transcript_sha256_after": sha256_of(transcript)},
-        expected_refusal=log if refused else None)
+        expected_refusal=log if refused else None, identity=identity)
 
 
 def holds(label, content):
@@ -318,7 +344,8 @@ def recall_heading(run):
     return heading + (" and the previous exchange." if run["shape"] == "claude" else ".")
 
 
-def evidence_error(run, content_of, *, kind=None):
+def evidence_error(run, content_of, *, kind=None, identity=False):
+    """`identity` says the run was promised an [IDENTITY] line: its [TIME] line is then the second."""
     if not run["log"].strip():
         return "no hook log to check for lookup failures"
     for display in ("additional_context", "system_message"):
@@ -326,9 +353,10 @@ def evidence_error(run, content_of, *, kind=None):
             return f"the upgraded hook still prints a score in {display}"
     # Both frozen transcripts contain one previous typed message. The clock
     # and gap depend on when the job runs, but must agree across displays.
+    opening = run["additional_context"].split("\n", 2)
     timing = re.fullmatch(r"(\[TIME\] \S+ (\d{4}-\d{2}-\d{2}) [^·]+) · typed user message #2 this session · "
                           r"(\d+s|\d+m \d+s|\d+h \d+m|\d+d \d+h) since the previous typed message\.",
-                          run["additional_context"].partition("\n")[0])
+                          opening[1] if identity and len(opening) > 1 else opening[0])
     if not timing:
         return "the assistant's time line must give typed user message #2 and its gap"
     clock, day, gap = timing.groups()
@@ -494,6 +522,107 @@ def judge_single(case, run, content_of):
     return "PASS", f"{len(run['memories'])} memories, each marked with the part it was recalled for"
 
 
+def identity_log(log):
+    """[(what the hook found, where it looked)], one pair for each `Identity card:` entry of a hook's log."""
+    return [found.groups() for line in log.splitlines()
+            if (found := re.search(r"\| Identity card: (.+?) \((.*)\)$", line))]
+
+
+def judge_identity(run, expected, card, names=(PERSON, NAME)):
+    """(PASS | FAIL, why) for a message that is promised the header alone.
+
+    `expected` is the [IDENTITY] line the card at `card` gives, or "" when there is no
+    card there. With a card the context must be exactly that line and then the [TIME]
+    line; with none, the [TIME] line alone. The person's summary must carry neither the
+    line nor a name from it. And the hook's log must say that it read a card at `card`,
+    that place and no other, once; with no card it must not speak of a card at all,
+    since a prompt in a home without one writes nothing new to the log.
+    """
+    if not run["ok"]:
+        return "FAIL", "not a good run (" + "; ".join(run["failures"]) + ")"
+    context, system = run["additional_context"], run["system_message"]
+    if "[IDENTITY]" in system or any(name in system for name in names):
+        return "FAIL", "the person's summary carries the identity line or a name from it"
+    error = evidence_error(run, lambda _: None, identity=bool(expected))
+    if error:
+        return "FAIL", error
+    lines, count, looked = context.split("\n"), context.count("[IDENTITY]"), identity_log(run["log"])
+    if not expected:
+        if count:
+            return "FAIL", "an [IDENTITY] line where there is no card"
+        if len(lines) != 1:
+            return "FAIL", f"{len(lines)} lines where the [TIME] line alone was promised"
+        if looked:
+            return "FAIL", f"the hook's log speaks of an identity card where there is none: {looked}"
+        return "PASS", "the [TIME] line alone"
+    if count > 1:
+        return "FAIL", "the [IDENTITY] line more than once"
+    if lines[0] != expected:
+        return "FAIL", f"not the line the card gives: {lines[0]!r}"
+    if len(lines) != 2:
+        return "FAIL", f"{len(lines)} lines where the [IDENTITY] line and the [TIME] line and nothing else were promised"
+    if looked != [("shown", str(card))]:
+        return "FAIL", f"the hook's log does not say, once, that it read the card at {card}: it says {looked}"
+    return "PASS", "the [IDENTITY] line, then the [TIME] line"
+
+
+def stamped_between(stamp, start, end):
+    """Whether `stamp` is a time with its offset, as the card writes one, from `start` to `end`."""
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return False
+    return when.tzinfo is not None and start <= when <= end
+
+
+def identity_use(hooks, message, identity, card, charter):
+    """The installed command writes the card; the installed hook, started as each client starts it, says it.
+
+    `identity(*args)` runs the installed `sill identity` in a directory that is not the
+    project. `card` is where the documents say the card is for this home, and `charter`
+    a file in the directory `identity` runs in, given to it by name alone.
+    Returns [(step, payload, verdict, why)]: three steps under each payload.
+
+    The card is read after each command, not only at the end. The person's name alone
+    must leave it unchristened, and the first name must stamp christened_at while that
+    command runs: a stamp already there before the name, or one that is not a time,
+    stops the rehearsal.
+    """
+    require(not card.exists(), "the rehearsal's home already has an identity card")
+    steps = []
+
+    def ask(step, expected):
+        for shape in SHAPES:
+            run = hooks.run(step, shape, "once", message, {}, identity=bool(expected))
+            steps.append((step, shape, *judge_identity(run, expected, card)))
+
+    def held():
+        return json.loads(card.read_text(encoding="utf-8"))
+
+    ask("identity-no-card", "")
+    identity("set", "--person", PERSON)
+    require(card.is_file(), f"`sill identity set` did not write {card}")
+    stored = held()
+    require((stored.get("name"), stored.get("person")) == (None, PERSON),
+            "after `set --person` the card does not hold the person it was given and no name")
+    require(stored.get("christened_at") is None,
+            f"`set --person` christened the card: christened_at is {stored.get('christened_at')!r} before any name")
+    ask("identity-person-only", NO_NAME_YET)
+    started = datetime.now(timezone.utc)
+    identity("set", "--name", NAME, "--charter", charter.name)
+    finished = datetime.now(timezone.utc)
+    stored = held()
+    require((stored.get("name"), stored.get("person")) == (NAME, PERSON),
+            "the card does not hold the name and the person it was given")
+    require(stamped_between(stored.get("christened_at"), started, finished),
+            f"the first `set --name` did not stamp christened_at with the moment of the naming: "
+            f"it is {stored.get('christened_at')!r}")
+    require(stored.get("charter_path") == str(charter) and charter.is_absolute(),
+            f"the card holds the charter as {stored.get('charter_path')!r}, not as the full path {str(charter)!r}")
+    ask("identity-christened", CHRISTENED.format(charter=charter))
+    return steps
+
+
 def verdict(twins, singles):
     """(whether the job may pass, the lines that say why).
 
@@ -577,7 +706,7 @@ class Hooks:
         self.settings, self.transcripts, self.session = settings, transcripts, session
         self.rows = []
 
-    def run(self, case, shape, run, message, settings):
+    def run(self, case, shape, run, message, settings, *, identity=False):
         name = f"{self.state}--{case}--{shape}--{run}"
         command = prompt_command(self.settings[shape].read_text())
         transcript = self.transcripts[shape]
@@ -591,7 +720,7 @@ class Hooks:
                 command = refusal_command(command, self.evidence / f"{name}.env", reserved.getsockname()[1])
                 record = run_hook(command, payload, env, self.project, transcript, log_dir, refused=True)
         else:
-            record = run_hook(command, payload, env, self.project, transcript, log_dir)
+            record = run_hook(command, payload, env, self.project, transcript, log_dir, identity=identity)
         record.update(state=self.state, case=case, shape=shape, run=run, settings=settings, name=name)
         (self.evidence / "runs").mkdir(exist_ok=True)
         (self.evidence / "runs" / f"{name}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n",

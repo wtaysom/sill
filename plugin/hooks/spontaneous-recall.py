@@ -18,6 +18,12 @@ Queries two sources:
 
 Every prompt also gets a one-line [TIME] header. Its gap and count are the
 session's own, read from its transcript (_session_clock.py).
+
+The first line of what the assistant is told, ahead of everything else, is one
+[IDENTITY] line: the name this instance was given, the person it works with
+and where its charter is, read from the identity card
+(backend/scripts/identity_card.py) and from nothing else. No card, or a card
+with neither name nor person, adds no line.
 """
 import json
 import sys
@@ -42,6 +48,13 @@ try:  # recall for a long message, passage by passage (same rule)
     import _recall_passages as recall_passages
 except Exception:
     recall_passages = None
+
+_identity_fault = None
+try:  # who this session is, from the identity card (same rule)
+    from scripts import identity_card
+except Exception as exc:
+    identity_card = None
+    _identity_fault = type(exc).__name__  # for the log, not yet defined here: see identity_header()
 
 _phrases_fault = None
 try:  # a phrase in quotation marks, looked up by itself (same rule)
@@ -127,6 +140,30 @@ def log(message: str):
             f.write(f"{timestamp} | {message}\n")
     except Exception:
         pass
+
+
+def identity_header() -> str:
+    """The [IDENTITY] line for this session, or "" when the card gives nothing to say.
+
+    identity_card finds the card as `sill identity` does (SILL_STATE_DIR, then
+    XDG_STATE_HOME, then ~/.local/state/sill), in this process's environment: the
+    client's, which need not be the shell's where the card was written. So when
+    there is a card the log says where this hook found it and what it made of it,
+    by kind and never by name. With no card nothing is logged: a prompt in a home
+    that has none writes to the log exactly what it wrote before this line existed.
+    Whatever goes wrong, the prompt goes on without the line.
+    """
+    if identity_card is None:
+        log(f"Identity module not loaded: {_identity_fault}")
+        return ""
+    try:
+        line, found = identity_card.session_identity()
+        if found != "no card":
+            log(f"Identity card: {found} ({identity_card.identity_path()})")
+        return line
+    except Exception as exc:
+        log(f"Identity line error: {type(exc).__name__}")
+        return ""
 
 
 def typed_body(prompt: str) -> str:
@@ -677,7 +714,7 @@ def fit_to_cap(memories: list[dict], conversations: list[dict], overhead: int = 
                cap: int | None = None) -> tuple[list[dict], list[dict]]:
     """The leading memories (then conversations) whose printed form fits under the cap.
 
-    `overhead` includes the time header, pattern check and recall warning. Memories go from the end first: they are in rank order.
+    `overhead` includes the identity line, the time header, pattern check and recall warning. Memories go from the end first: they are in rank order.
     """
     cap = CONTEXT_CAP if cap is None else cap
     memories, conversations = list(memories), list(conversations)
@@ -984,6 +1021,16 @@ except Exception:
     warning = ' · [sill] Selected store unavailable; timing unchecked.'
     time_header += warning
     tui_time += warning
+# Who this session is: the first line of the assistant's context, ahead of a pattern check
+# and of the [TIME] line, and never in the person's own summary. It is there whenever the
+# hook speaks (a greeting included) and is counted against the context cap before any memory
+# is. First, because a client that shortens a long hook text keeps its beginning.
+_identity = identity_header()
+
+
+def _identity_first(context: str) -> str:
+    """`context` with the [IDENTITY] line as its first line, when the card gives one."""
+    return f"{_identity}\n{context}" if _identity else context
 
 
 def _read_pattern_carry_forward(session_id: str) -> str:
@@ -1024,13 +1071,14 @@ _pattern_flag = squeeze(_read_pattern_carry_forward(_sid))
 
 
 def _emit_header_and_exit():
-    """Show the time header even when memory recall is skipped (short/greeting/thin)."""
+    """Show the time header, under the identity line when there is one, even when memory
+    recall is skipped (short/greeting/thin)."""
     parts = [p for p in (_pattern_flag, time_header) if p]
     if parts:
         print(json.dumps({
             "systemMessage": tui_time,
             "hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                   "additionalContext": "\n\n".join(parts)},
+                                   "additionalContext": _identity_first("\n\n".join(parts))},
         }))
     sys.exit(0)
 
@@ -1042,7 +1090,7 @@ def _emit_header_and_exit():
 # long the embedding would time out"): a query is cut to 1,000 characters before it
 # is embedded, so that guard protected nothing and cost a person recall on their
 # longest messages. A long prompt nobody typed (a workflow report runs to 10,000
-# characters) is still left with the header alone.
+# characters) is still left with the header alone, under the identity line if there is one.
 if len(prompt) < MIN_QUERY_LENGTH or (len(prompt) > LONG_MESSAGE_CHARS and not _asks_own):
     _emit_header_and_exit()
 
@@ -1083,7 +1131,7 @@ log(f"Found {len(conversations)} conversations")
 note, alert = store_note(bool(memories), bool(memories))
 memories, conversations = fit_to_cap(
     memories, conversations,
-    overhead=sum(_units(part) + 2 for part in (_pattern_flag, time_header, note) if part))
+    overhead=sum(_units(part) + 2 for part in (_identity, _pattern_flag, time_header, note) if part))
 if note and store_memories and not memories:
     note, alert = store_note(True, False)
 if note:
@@ -1143,6 +1191,7 @@ if memories or conversations or time_header or note:
     # so both exit paths deliver it exactly once).
     if _pattern_flag:
         context = _pattern_flag + "\n\n" + context
+    context = _identity_first(context)
 
     # JSON output: systemMessage for TUI, additionalContext for the agent
     output = {

@@ -402,14 +402,16 @@ Useful when running multiple Sill stacks on the same host.
 ## A note on the upstream
 
 Sill was extracted from agi-memory and still carries some upstream
-shape — `attribution-check`'s F2 patterns hardcode the origin
-project's own example names rather than a portable placeholder (see
-`docs/hooks.md`'s attribution-check section for how to adapt it),
-the F1 path only fires when a `docs/gnomon-sessions/` directory
-exists, and the worldview/identity tables that most installs won't
-touch. The database-credential mismatch a previous version of this
-doc warned about here is gone — every hook has defaulted to `sill` /
-`sill` for a while now (see the "Database connection" table above).
+shape — `attribution-check`'s F1 path checks "beat N" citations
+against a `docs/gnomon-sessions/` directory that only the origin
+project has, and with none warns about each citation it reads; and
+the worldview/identity tables that most installs won't touch. Its F2
+patterns used to hardcode the origin project's two names. They now
+ship none and take the instance's name and its person's from the
+identity card (see `docs/hooks.md`'s attribution-check section). The
+database-credential mismatch a previous version of this doc warned
+about here is gone — every hook has defaulted to `sill` / `sill` for a
+while now (see the "Database connection" table above).
 None of the above is harmful, but it's worth knowing about when
 something doesn't quite line up with what's documented here.
 

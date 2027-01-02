@@ -100,6 +100,7 @@ sill identity show
 ```text
 identity: /path/to/state/identity.json
   name:          null (not yet christened)
+  person:        null
   charter_path:  null
   born_at:       2026-08-05T16:18:07.785014+00:00
   engine:        claude
