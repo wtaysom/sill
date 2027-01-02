@@ -110,8 +110,10 @@ an archived memory: given the ID of one, they say it is archived, give its
 full UUID and say how to read it. Tools that change or link memories,
 including `forget`, `update_importance` and `connect`, require full UUIDs.
 
-In Claude Desktop the assistant uses these tools when you ask, or when it
-judges that a memory is relevant. In Claude Code and Codex CLI you can add
+In Claude Desktop no memory reaches the assistant unless it looks. Sill
+asks it to look once before the first piece of work on your own material in
+a conversation, and to store what a later conversation will need when you
+settle it: a decision, a standing preference. You can always ask for either. In Claude Code and Codex CLI you can add
 [hooks](#hooks-for-claude-code-and-codex) that recall on every prompt and
 check what gets written.
 
@@ -295,7 +297,11 @@ You choose where they apply:
 
 With `--hooks-for`, hooks go into that project's
 `.claude/settings.local.json` and `.codex/hooks.json`. Other projects are
-untouched, and each new project needs its own run.
+untouched, and each new project needs its own run. The Sill server itself
+is registered for each connected client as a whole, so that client's
+sessions in any project still have the memory tools, and Sill's
+instructions ask the assistant to use them there too. Only the hooks are
+per project.
 
 With `--scope home`, hooks go into `~/.claude/settings.json` and
 `~/.codex/hooks.json`, and a short instructions block is added to

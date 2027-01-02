@@ -13,13 +13,14 @@ tools), backing a small set of hooks.
 (`spontaneous-recall`) that queries the store for relevant prior memories
 and injects them into context before the model answers. That is one
 database round-trip per prompt, in every project this scope reaches — the
-cost of home scope over project scope: narrower blast radius and no
-cross-project reach (project scope) traded for never having to wire a new
-project by hand (home scope).
+cost of home scope over project scope: hooks only in the projects you chose
+(project scope) traded for never having to wire a new project by hand (home
+scope). Either way the memory tools themselves are available in every
+project the client opens.
 
 **How to mint a memory deliberately.** MCP tools `remember` /
 `remember_batch`, or from a shell with the backend installed:
-`sill notice "<content>" [--force assertive|directive|commissive|expressive|declaration] [--speaker ...]`.
+`sill notice "<content>" --speaker <who said it> [--force assertive|directive|commissive|expressive|declaration]`.
 Store distilled insights, not transcripts — see the Sill checkout's
 `docs/extending.md` for the quality gate a memory is expected to pass
 before it's worth keeping.

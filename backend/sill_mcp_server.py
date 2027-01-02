@@ -53,24 +53,33 @@ from instance_config import InstanceConfigError, instance_dsn, load_instance_env
 # the model on the other end is told about when to use memory, so they say it.
 SERVER_INSTRUCTIONS = """\
 Sill is a long-term memory store shared by this person's sessions and clients. \
-Unless Sill's hooks are installed in this client, nothing from it reaches you \
-unasked: you see what you look up, and the store keeps what you put in it.
+Unless Sill's hooks are installed here, nothing from it reaches you unasked: \
+you see what you look up, and the store keeps what you put in it.
 
 Look things up with `recall` before relying on your impression of earlier \
-work: when the person points at something prior ("we decided", "last time", \
-a name you do not recognize), or when an earlier decision could change what \
-you are about to do. Treat what comes back as a pointer. A recalled claim \
-about the world or about code is worth checking against the source it names; \
-a recorded decision, preference or promise is itself the record.
+work: when the person points at something prior ("we decided", "last time"), \
+names a person or project of theirs you do not recognize, or when an earlier \
+decision could change what you are about to do. At the start of a conversation \
+you cannot tell whether one could, so before the first piece of work on the \
+person's own material (their writing, plans, household, code), look once, with \
+a query that names the subject and the kind of work, unless memories that bear \
+on it already came with their message: a preference or a constraint you would \
+not think to ask about is what the store is for. A question that is complete \
+by itself (a fact, a conversion, a definition) needs no lookup. Treat what \
+comes back as a pointer. A recalled claim about the world or code is worth \
+checking against the source it names; a recorded decision, preference or \
+promise is itself the record.
 
 Store with `remember` when asked, and when something is settled that a later \
-session will need: a decision and what would change it, a correction, a \
-stated preference, a quotation with where it came from. Write for a reader \
-who has none of this conversation, and lead with the point, because the \
-opening words are what later searches match. Set `speaker` to whoever said \
-it. Leave `production` out unless you know who did the work. Keep credentials \
-and long transcript text out. Say a memory was stored only after the tool \
-returns its id.\
+session will need: a decision and what would change it, a correction once you \
+have checked it, a standing preference, a quotation with where it came from. \
+Store it in the turn where it is settled; the conversation may end there. If \
+they also ask what was decided before, look before you store. Write for a \
+reader who has none of this conversation, and lead with the point: a preview \
+shows only the opening. Set `speaker` to whoever said it; for the person's own \
+words, their name if you know it, otherwise `user`. Leave `production` out \
+unless you know who did the work. Keep credentials and long transcript text \
+out. Say a memory was stored only after the tool returns its id.\
 """
 
 VALID_FORCES = ("assertive", "commissive", "declaration", "directive", "expressive")
@@ -701,6 +710,10 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "recall",
+            "Look here before the first piece of work on the person's own material in a "
+            "conversation, unless memories that bear on it already came with their message, "
+            "and when they point at something earlier or name a person or a project of theirs "
+            "that you do not recognize. A question complete by itself needs no lookup. "
             "Recall relevant memories (hybrid_recall: vector + full-text, fused with RRF). "
             "Results are ordered best-first. The `score` field is a reciprocal-rank-fusion "
             "score, NOT a cosine similarity: it is ~0.0164 for a top hit found by one of the "
@@ -793,7 +806,10 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "remember",
-            "Store one memory (embedding generated in the database). Write content that a "
+            "Store one memory (embedding generated in the database). Store what a later "
+            "session will need (a decision, a checked correction, a standing preference) in "
+            "the turn where it is settled, and keep credentials and long transcript text out. "
+            "Write content that a "
             "reader without this conversation can use, and lead with the point. Each memory "
             "records `speaker` (whose utterance it was) and, optionally, `production` (who did "
             "the intellectual work, as declared; null means nobody has declared). The first is "
@@ -816,7 +832,7 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "remember_batch",
-            "Store many memories (single DB connection).",
+            "Store many memories (single DB connection). Keep credentials and long transcript text out.",
             {
                 "type": "object",
                 "properties": {
@@ -844,7 +860,7 @@ def _tools() -> list[Any]:
         ),
         _tool(
             "remember_batch_raw",
-            "Store many memories using precomputed embeddings (bypasses get_embedding). Supply the active embedding_profile fingerprint for prompted profiles; optional in raw mode.",
+            "Store many memories using precomputed embeddings (bypasses get_embedding). Supply the active embedding_profile fingerprint for prompted profiles; optional in raw mode. Keep credentials and long transcript text out.",
             {
                 "type": "object",
                 "properties": {
@@ -1246,8 +1262,9 @@ def _tools() -> list[Any]:
             "expressive (a stated attitude; sincere or not), declaration (an act that makes something so; "
             "within the speaker's standing or not). Null or omitted is untagged and read as assertive.")},
         "speaker": {"type": ["string", "null"], "description": (
-            "Whose act this records: the person's name for their words, this instance's name for its own "
-            "conclusions, an author's name for a quotation. No author is inferred; omitted records no speaker.")},
+            "Whose act this records: the person's name for their words (`user` if you do not know it), this "
+            "instance's name for its own conclusions (`instance` if it has none), an author's name for a "
+            "quotation. No author is inferred; omitted records no speaker.")},
         "production": {"type": ["object", "string", "null"], "description": (
             "Who did the intellectual work, as declared. This is not the speaker. Omit or pass null when you "
             "have not established it; null means undeclared and nothing is inferred. Pass the full object, "
