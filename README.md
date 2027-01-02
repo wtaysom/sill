@@ -104,8 +104,10 @@ record when a memory replaces an older one.
 To read a whole memory, your assistant can give `recall_by_id` the
 short `id=` from a prompt's recall block. It can fetch several at once
 with `recall_batch`. Both accept a full UUID or at least eight hexadecimal
-digits from the start of one, provided they identify a single unarchived
-memory. Both return full UUIDs. Tools that change or link memories,
+digits from the start of one, provided no other memory's ID, archived or
+not, starts with the same digits. Both return full UUIDs. Neither returns
+an archived memory: given the ID of one, they say it is archived, give its
+full UUID and say how to read it. Tools that change or link memories,
 including `forget`, `update_importance` and `connect`, require full UUIDs.
 
 In Claude Desktop the assistant uses these tools when you ask, or when it
@@ -117,11 +119,15 @@ You can also work from a terminal:
 
 ```bash
 sill notice --help    # store one memory deliberately
-sill show <memory-id> # read a memory by its full UUID
+sill show <memory-id> # read one memory whole, by full UUID or short ID
 ```
 
 `sill notice` requires `--speaker`, because a memory with no speaker cannot
 later be told apart from anyone else's.
+
+`sill show` takes the same IDs as `recall_by_id`. It prints an archived
+memory too, under a first line that says it is archived, since when, and
+the reason if one was recorded.
 
 If the shell answers `command not found`, the folder the commands were
 installed in is not on your `PATH`. Without pipx that folder is
