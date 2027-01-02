@@ -317,8 +317,8 @@ with open(pathlib.Path({folder!r}) / (pathlib.Path(sys.argv[0]).stem + ".jsonl")
 '''
 # Every name a started script is given. The last two are put there by macOS and by Python itself.
 GIVEN = {"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "HOME", "TMPDIR", "SILL_LOG_DIR", "SILL_INSTANCE_ENV_FILE",
-         "SILL_HEADLESS_TOOL", "SILL_WRITE_RECALL", "SILL_INSIGHT_DETECT", "PYTHONDONTWRITEBYTECODE",
-         "__CF_USER_TEXT_ENCODING", "__PYVENV_LAUNCHER__"}
+         "SILL_HEADLESS_TOOL", "SILL_WRITE_RECALL", "SILL_INSIGHT_DETECT", "SILL_EPISODIC_MEMORY_PATH", "SILL_STATE_DIR",
+         "PYTHONDONTWRITEBYTECODE", "__CF_USER_TEXT_ENCODING", "__PYVENV_LAUNCHER__"}
 
 
 def test_each_script_is_started_once_on_a_made_up_event_in_an_environment_made_for_the_check(home, tmp_path):
@@ -358,6 +358,7 @@ def test_each_script_is_started_once_on_a_made_up_event_in_an_environment_made_f
         assert folder.name.startswith("sill-hook-check-")
         assert settings["HOME"] == str(folder / "home") and settings["TMPDIR"] == str(folder / "tmp")
         assert settings["SILL_INSTANCE_ENV_FILE"] == str(folder / "instance.env")
+        assert settings["SILL_STATE_DIR"] == str(folder / "state") and settings["SILL_EPISODIC_MEMORY_PATH"] == "off"
         assert start["cwd"] == os.path.realpath(folder / "work") and event["cwd"] == str(folder / "work")
         assert f"POSTGRES_HOST='{folder / 'no-store'}'\n" in start["instance"] and "127.0.0.1" not in start["instance"]
         # Two words and no shell: the script is the only argument.
@@ -370,6 +371,85 @@ def test_each_script_is_started_once_on_a_made_up_event_in_an_environment_made_f
     assert seen["spontaneous-recall"][0]["event"]["prompt"].startswith("System:")     # nobody typing: no clock, no recall
     assert seen["clear-handoff"][0]["event"]["source"] == "startup"
     assert seen["response-patterns"][0]["event"]["last_assistant_message"] == "Done."
+
+
+# A hook script that looks where the real hooks look: for an installed conversation-search plugin,
+# and for the identity card. It says what it found and never what a card or a conversation holds.
+LOOKING = '''import json, os, sys
+sys.path.insert(0, {backend!r})
+from scripts import conversation_search, identity_card
+json.load(sys.stdin)
+line, card = identity_card.session_identity()
+with open({record!r}, "a") as out:
+    out.write(json.dumps({{"plugin": conversation_search.find_plugin().state, "card": card, "line": line,
+                          "card_path": str(identity_card.identity_path()), "home": os.environ["HOME"]}}) + "\\n")
+'''
+
+
+def looking(tmp_path):
+    """A checkout whose prompt hook looks for the plugin and the card, and where it writes what it found."""
+    record = tmp_path / "what the hook found.jsonl"
+    body = LOOKING.format(backend=str(ROOT / "backend"), record=str(record))
+    return own_checkout(tmp_path, spontaneous_recall=body), record
+
+
+def test_a_started_hook_finds_no_conversation_search_plugin_though_one_is_recorded_in_her_home(home, tmp_path):
+    """The prompt hook finds an installed episodic-memory plugin by itself and searches it with the
+    prompt. The check starts that hook from the home of whoever runs verify.sh. Whatever the hook
+    comes to do on the check's made-up event, it must not search her earlier conversations."""
+    from scripts import conversation_search as cs
+    from test_no_real_conversation_search import a_home_with_a_plugin_that_counts
+    checkout, record = looking(tmp_path)
+    connect(home, "claude-code")
+    wire(home, "claude-code", plugin=checkout / "plugin")
+    asked = a_home_with_a_plugin_that_counts(home)
+    command = home / ".claude/plugins/cache/a-marketplace/episodic-memory/1.6.0/cli/episodic-memory"
+    # The probe can tell: looked for from this home, the plugin is found.
+    assert cs.find_plugin({"HOME": str(home)}).state == "found"
+    # In her shell the search is not switched off, and two settings name the plugin outright.
+    result = check(home, checkout=checkout, SILL_EPISODIC_MEMORY_PATH=str(command),
+                   CLAUDE_CONFIG_DIR=str(home / ".claude"), PERSONAL_SUPERPOWERS_DIR=str(home / ".config/superpowers"))
+    assert result.returncode == SOUND, result.stdout
+    found, = [json.loads(line) for line in record.read_text().splitlines()]
+    assert found["plugin"] == "off"                 # switched off by the hooks' own setting, not merely absent
+    assert found["home"] != str(home) and Path(found["home"]).parent.name.startswith("sill-hook-check-")
+    assert not asked.exists()                       # and nothing asked the plugin anything
+    # The real ten, started from that same home, leave it unasked too.
+    (home / ".claude/settings.json").unlink()
+    real = wire(home, "claude-code")
+    result = check(home, SILL_EPISODIC_MEMORY_PATH=str(command))
+    assert result.returncode == SOUND and passed("Claude Code", real["claude-code"]) in result.stdout
+    assert not asked.exists()
+
+
+def test_a_started_hook_reads_no_identity_card_though_she_has_one(home, tmp_path):
+    """The prompt hook, attribution-check and response-patterns read the identity card: a name, the
+    person's name, where the charter is. The check is run with her card in reach twice over, in the
+    state folder her shell names and in the usual place under her home. A started hook sees neither."""
+    from scripts import identity_card
+    checkout, record = looking(tmp_path)
+    connect(home, "claude-code")
+    wire(home, "claude-code", plugin=checkout / "plugin")
+    card = json.dumps({"name": "Wren", "person": "Hester Quill", "charter_path": None})
+    named, usual = tmp_path / "her state", home / ".local/state/sill"
+    for folder in (named, usual):
+        folder.mkdir(parents=True)
+        (folder / "identity.json").write_text(card)
+    # The probe can tell: either card gives a session its line.
+    for folder in (named, usual):
+        assert identity_card.session_identity(folder / "identity.json") == (
+            "[IDENTITY] You are Wren, the Sill instance that works with Hester Quill.", "shown")
+    for hers in ({"SILL_STATE_DIR": str(named)}, {"XDG_STATE_HOME": str(home / ".local/state")}):
+        record.unlink(missing_ok=True)
+        result = check(home, checkout=checkout, **hers)
+        assert result.returncode == SOUND, result.stdout
+        found, = [json.loads(line) for line in record.read_text().splitlines()]
+        assert (found["card"], found["line"]) == ("no card", "")
+        where = Path(found["card_path"])
+        assert where.name == "identity.json" and where.parent.name == "state"
+        assert where.parent.parent.name.startswith("sill-hook-check-")      # a folder the check made and removed
+        assert "Wren" not in result.stdout + result.stderr and "Hester" not in result.stdout + result.stderr
+    assert json.loads((named / "identity.json").read_text())["name"] == "Wren"      # and her card is as it was
 
 
 def test_the_database_address_a_started_script_is_given_is_one_sills_own_reader_accepts(tmp_path):
@@ -1180,6 +1260,94 @@ def test_verify_does_not_blame_a_hook_when_the_check_itself_stops(runtime):
     assert ("FAIL: the hook check stopped before it finished (status 2), so the hooks were not checked. "
             "The lines above say what it met.") in result.stderr
     assert "cannot run" not in details(result)
+
+
+# --- the conversation check, as verify.sh asks it ------------------------------------------
+#
+# `sill conversations check` ends 0, 1 or 2. verify.sh runs it last in its fourth check. The
+# search it is about is optional and done by a separate plugin, so whatever it answers,
+# verify goes on and ends 0. Every plugin here is a stand-in in the fixture's own home.
+
+NOT_A_FAILURE = " That is not a failure: conversation search is optional (docs/conversation-search.md).\n"
+ASKED_AND_SAID = "  TO DO: conversation search needs something from you. What `sill conversations check` said:\n"
+
+
+def test_verify_says_in_one_line_that_conversation_search_is_not_in_use(runtime):
+    """No plugin, or the search switched off: nothing is broken and there is nothing to mend."""
+    assert run(runtime, "install.sh", "--no-seed").returncode == 0
+    result = slow(runtime, "verify.sh", "--no-seed")
+    assert result.returncode == 0, details(result)
+    assert ("    Conversation search is not installed. Sill recalls from its own memories alone until it is."
+            + NOT_A_FAILURE) in result.stdout
+    assert "TO DO" not in result.stdout and result.stdout.rstrip().endswith("All checks passed.")
+    # It is part of the fourth check, and the report the check prints for a person is not repeated here.
+    fourth = result.stdout.split("=== Check 4/6: hooks ===\n", 1)[1].split("=== Check 5/6", 1)[0]
+    assert "Conversation search is not installed." in fourth and "Plugin:" not in result.stdout
+    off = slow(runtime, "verify.sh", "--no-seed", SILL_EPISODIC_MEMORY_PATH="off")
+    assert off.returncode == 0 and "    Conversation search is switched off." + NOT_A_FAILURE in off.stdout
+    assert off.stdout.rstrip().endswith("All checks passed.")
+    # --no-hooks leaves it out with the rest of the fourth check, and says so.
+    skipped = slow(runtime, "verify.sh", "--no-seed", "--no-hooks")
+    assert skipped.returncode == 0 and "Conversation search is" not in skipped.stdout
+    assert ("--no-hooks: the hooks wired into Claude Code and Codex were not checked, and neither was "
+            "conversation search\n") in skipped.stdout
+
+
+def test_verify_passes_a_conversation_search_that_works_and_lists_what_one_that_does_not_still_needs(runtime):
+    from test_conversation_search import NONE_FOUND, a_working_home, standing_in
+    checkout, home, env = runtime
+    assert run(runtime, "install.sh", "--no-seed").returncode == 0
+    root = a_working_home(home)
+    standing_in(root, NONE_FOUND)
+    works = slow(runtime, "verify.sh", "--no-seed")
+    assert works.returncode == 0, details(works)
+    assert "  pass: conversation search works: `sill conversations check` ran a search and read its answer\n" in works.stdout
+    assert "TO DO" not in works.stdout and works.stdout.rstrip().endswith("All checks passed.")
+
+    standing_in(root, "", 1)                        # the plugin's search now stops with an error
+    broken = slow(runtime, "verify.sh", "--no-seed")
+    assert broken.returncode == 0, details(broken)          # and verify does not fail for it
+    assert "  FAIL:" not in details(broken) and "=== Check 6/6" in broken.stdout
+    said = broken.stdout.split(ASKED_AND_SAID, 1)[1].split("\n=== Check 5/6", 1)[0]
+    # The check's own lines, each set in under the heading, with its steps and its last word.
+    assert all(line.startswith("      ") for line in said.splitlines() if line)
+    assert "      Search:      FAILED: the plugin's search stopped with exit status 1" in said
+    assert "What to do: " in said
+    assert said.rstrip().endswith("      Conversation search would not work now. Mend what is marked above, "
+                                  "then run this check again.")
+    assert "All checks passed." not in broken.stdout
+    assert broken.stdout.rstrip().endswith(
+        "Nothing failed, and conversation search still needs something from you: see TO DO under check 4.")
+
+    # With hooks that need something as well, the last line names both.
+    connect(home, "claude-code")
+    both = slow(runtime, "verify.sh", "--no-seed")
+    assert both.returncode == 0, details(both)
+    assert "  TO DO: Claude Code is connected to Sill and has no Sill hooks in " in both.stdout
+    assert both.stdout.index("TO DO: Claude Code is connected") < both.stdout.index(ASKED_AND_SAID)
+    assert both.stdout.rstrip().endswith(
+        "Nothing failed, and the hooks and conversation search still need something from you: "
+        "see TO DO under check 4.")
+    # And with the search mended, the hooks' own last line is as it was.
+    standing_in(root, NONE_FOUND)
+    hooks_only = slow(runtime, "verify.sh", "--no-seed")
+    assert hooks_only.stdout.rstrip().endswith(
+        "Nothing failed, and the hooks still need something from you: see TO DO under check 4.")
+
+
+def test_verify_does_not_take_a_conversation_check_that_stopped_for_one_of_its_answers(runtime):
+    """Python itself ends with status 2 when it cannot open a script, which is also the check's
+    status for "not installed". Only the check's own last line makes that a plain line."""
+    checkout, home, env = runtime
+    assert run(runtime, "install.sh", "--no-seed").returncode == 0
+    (checkout / "backend/sill_cli.py").unlink()
+    result = slow(runtime, "verify.sh", "--no-seed")
+    assert result.returncode == 0, details(result)
+    assert ("  TO DO: `sill conversations check` stopped before it finished (status 2), so conversation search "
+            "was not checked. What it said:\n") in result.stdout
+    assert "That is not a failure" not in result.stdout and "All checks passed." not in result.stdout
+    assert result.stdout.rstrip().endswith(
+        "Nothing failed, and conversation search still needs something from you: see TO DO under check 4.")
 
 
 def test_the_closing_lines_verify_command_reaches_the_hooks_on_a_store_that_was_not_seeded(runtime):  # noqa: F811

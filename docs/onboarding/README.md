@@ -19,6 +19,11 @@ If you use Claude Code or Codex, the hooks belong to phase 2 as well: they
 are what shows the assistant your memories on each prompt and tells each
 session its name. [Install and first use](01-install.md) has the one
 command that wires them for both clients and how to see that they run.
+With the hooks in place, a separate plugin can also show a few lines of
+your earlier conversations under a prompt.
+[Searching your earlier conversations](../conversation-search.md) says what
+to know before you install it, and `sill conversations check` says whether
+it works.
 
 ## Optional setup after the memory round trip
 
@@ -27,7 +32,9 @@ What comes next depends on what you want.
 
 **An instance that knows you, in your own sessions.** Do phases 3, 5 and 8
 and stop there: the identity card, your earlier conversations if you want
-them kept, and the christening, in which the instance reads some of your
+them kept (the backfill keeps them;
+[searching them](../conversation-search.md) is a separate plugin), and the
+christening, in which the instance reads some of your
 work, the two of you settle a name, and you write its charter. Nothing in
 these runs while you are away.
 

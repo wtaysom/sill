@@ -194,7 +194,11 @@ def test_installer_banner_guides_first_memory_before_optional_setup():
     )
     next_steps, optional = result.stdout.lower().split("optional follow-ups", 1)
     assert all(term in next_steps for term in ("restart", "permission", "remember", "recall"))
-    assert all(term in optional for term in ("identity", "charter", "schedul"))
+    # The first reading, in which the instance gets its name, is the next step and not an option.
+    assert "onboarding/first-reading.md" in next_steps and "settle its name" in next_steps
+    assert next_steps.index("recall") < next_steps.index("first reading")
+    assert all(term in optional for term in ("backfill", "schedul"))
+    assert "first reading" not in optional and "identity" not in optional
 
 
 def test_readme_puts_permissions_before_first_beats():

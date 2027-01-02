@@ -506,20 +506,25 @@ step_banner() {
   if (( DRY_RUN )); then return; fi
   printf '    Sill is installed.\n\n'
   _client_lines
+  # What comes next, in the order it is done. The verify line is one line by
+  # itself: the command in it is the one that fits this install.
   cat <<'EOF'
 
     Restart each connected client, then approve the Sill tool calls if
-    prompted for permission. Follow docs/onboarding/README.md to remember
-    a test preference and recall its UUID in a fresh session.
-
-    Optional follow-ups:
-      * Set an identity and charter, backfill with consent, or schedule beats.
-      * Conversation search is explained in docs/conversation-search.md
-        and checked with: sill conversations check
-
+    prompted for permission.
 EOF
   printf '    To check the install and its hooks again: %s\n' "$(_verify_command)"
   cat <<'EOF'
+    That also runs `sill conversations check`, for search over your past
+    conversations, which a separate plugin adds: docs/conversation-search.md
+    Then go on in docs/onboarding/README.md: remember a test preference and
+    recall it in a fresh session, then the first reading
+    (onboarding/first-reading.md), in which the new instance reads some of
+    your work and the two of you settle its name.
+
+    Optional follow-ups, in the same runbook: backfill with consent, or
+    schedule beats.
+
     To remove everything: ./uninstall.sh
     To wipe the db and re-seed: ./reset.sh
 EOF

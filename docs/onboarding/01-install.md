@@ -70,7 +70,13 @@ you chose `./install.sh --no-seed`, use `./verify.sh --no-seed` as well. A
 passing smoke check means you can move on to testing the tools inside your
 client. When Claude Code or Codex is connected and has no hooks, or Codex
 has no approval on record for them yet, the last line says so in place of
-`All checks passed.` and the fourth check says what to do.
+`All checks passed.` and the fourth check says what to do. The fourth
+check ends by running `sill conversations check`, for search over your
+earlier conversations, which a separate plugin adds
+([Searching your earlier conversations](../conversation-search.md)). It is
+optional and never fails `verify.sh`: without the plugin one line says so,
+and with a plugin whose search does not work, what is left to do is listed
+and the last line says so too.
 
 The fourth check reads those hook files and runs nothing they say. It
 starts each registered Sill hook script itself, once, on a made-up event,
@@ -152,6 +158,11 @@ tell the difference between "nobody has named me yet" and "this file is
 unreadable." Both cases are reported, in plain language, without a
 traceback. Set the name and charter during [christening](05-christening.md).
 See the [identity field reference](../identity.md).
+
+Once the card holds a name or your name, the prompt hook tells every
+session who it is, in a line the assistant gets and your terminal does not
+show. To see that it arrived, ask the assistant who it is. `sill identity
+show` prints the card the line is read from.
 
 ### Worker permissions
 
@@ -250,7 +261,9 @@ be debugging scope and pattern syntax at the same time.
 
 **What this list does not grant is a read path into memory**, and there is no
 `Bash(sill recall *)` to add — the CLI has no `recall` subcommand (`sill
---help` lists `seed`, `db`, `verify`, `notice`, `identity`, `backfill`).
+--help` lists `seed`, `db`, `connect`, `show`, `verify`, `notice`,
+`identity`, `backfill`, `conversations`; `show` prints one memory whose ID
+is already known and searches nothing).
 Recall reaches a beat through the **MCP server**, not the shell, so a beat
 that needs to look something up needs `sill` connected in the harness the
 worker spawns (see [client setup](../desktop-clients.md)), not another `Bash(...)` entry here. A beat asked to

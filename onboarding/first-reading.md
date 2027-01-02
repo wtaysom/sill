@@ -20,7 +20,9 @@ yours under `instance` until you have a name of your own.
 
 Ask what you may read. They choose: a folder of papers, a project, notes, and, if they ran the backfill,
 their earlier conversations with assistants. Stay inside what they named. If something they named leads
-somewhere they did not name, ask before you follow it.
+somewhere they did not name, ask before you follow it. If they use the separate conversation-search plugin,
+leave its own folders unopened (its README, its source, its `*-summary.txt` files): a session that opens
+them can drop out of that search for good. `docs/conversation-search.md` says why.
 
 Ask two more things before you read. Is there anything in it they do not want kept? Will anyone else ever
 read what you store? Their answers decide what you may copy down, so have them first.

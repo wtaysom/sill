@@ -138,6 +138,11 @@ search did not fail; 1 when something is wrong; and 2 when the plugin is not
 installed, is installed for another project only, or the search is switched
 off.
 
+`./verify.sh` runs this check as the last part of its fourth check, and
+never fails for it. It passes a search that works, says in one line that
+the plugin is not installed or the search is switched off, and otherwise
+prints the check's own lines under `TO DO`.
+
 Sill needs no setting for any of this. The prompt hook finds the plugin where
 Claude Code records it, each time it runs, so a plugin update changes nothing
 on Sill's side.

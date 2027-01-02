@@ -90,7 +90,12 @@ made-up event, with everything the script writes sent to a temporary
 folder, and says whether the script ended cleanly. That does not show that
 a client runs the hook. If Claude Code or Codex is connected and has no
 hooks, or Codex has no approval on record for them yet, the check says what
-to do and the last line says so in place of `All checks passed.`
+to do and the last line says so in place of `All checks passed.` The same
+check ends by running `sill conversations check`, for
+[search over your earlier conversations](docs/conversation-search.md). That
+search is optional and never fails `./verify.sh`: without the plugin that
+does it, one line says so, and with a plugin whose search does not work,
+what is left to do is listed and the last line says so too.
 
 Then quit and reopen your client so that it loads the new tools. The
 [client setup guide](docs/desktop-clients.md) covers each client's
@@ -118,8 +123,11 @@ Check that a memory survives into a new conversation.
 The content and the UUID should match. If the assistant answers without
 using Sill, select the Sill server in that client and ask again. The
 [first-use runbook](docs/onboarding/README.md) has the diagnostics for
-each step, and the optional steps that follow: an identity and charter for
-the instance, a backfill from earlier conversations, and scheduled work.
+each step, and the steps that follow: a first reading, in which the
+instance reads some of your work and the two of you settle its name; a
+charter; a backfill that copies earlier conversations; and scheduled work.
+Searching earlier conversations is a separate, optional step:
+[Searching your earlier conversations](docs/conversation-search.md).
 
 After that, use it in ordinary language. Ask the assistant to recall what
 it knows at the start of a task. Ask it to remember a decision when you
@@ -312,7 +320,9 @@ instance that works with Grace. Your charter: /home/grace/notes/charter.md.`
 It is read from the card at every prompt, so every session that Sill's
 hooks reach knows its name, what to call you and where its charter is.
 Which sessions those are is the choice further down: one project, or
-every project. Your terminal summary does not show it.
+every project. Your terminal summary does not show it. To see that a
+session has it, ask the assistant who it is; `sill identity show` prints
+the card the line is read from.
 
 Your summary shows relative ages. The assistant sees the local date
 Sill stored each memory (`stored=2026-12-26`), when available.
@@ -545,7 +555,11 @@ docker compose -f backend/docker-compose.yml logs --tail 60 embeddings
 - [Concepts](docs/concepts.md): what is in the database, what a memory
   records, how recall ranks results.
 - [First-use runbook](docs/onboarding/README.md): the memory check above,
-  then identity, backfill, first beats and scheduling.
+  then the first reading and the name, backfill, first beats and
+  scheduling.
+- [Searching your earlier conversations](docs/conversation-search.md): the
+  separate plugin that does it, what to know before you install it, and
+  `sill conversations check`.
 - [Client setup](docs/desktop-clients.md): each client's settings file,
   what has been tested, and a private hosted route for ChatGPT.
 - [Upgrade guide](docs/UPGRADING.md) and

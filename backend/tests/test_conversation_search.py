@@ -1274,6 +1274,52 @@ def test_many_conversations_do_not_cost_every_memory(prompt_hook):
     assert len(kept_conversations) == 2 and len(kept_memories) < 5
 
 
+WIDE = "\U00020000"         # one character, and two of the units the hook's cap counts
+
+
+@pytest.mark.parametrize("wide", ["W", WIDE], ids=["a-latin-card", "a-card-outside-the-basic-plane"])
+@pytest.mark.parametrize("most", [None, "50"], ids=["the-default-counts", "fifty-of-each"])
+def test_the_longest_identity_line_full_memories_and_full_conversations_fit_the_cap_together(
+        recall_hook, tmp_path, wide, most):
+    """Three things share what a client lets a hook say: the [IDENTITY] line, the memories and the
+    earlier conversations. Each is counted, and the line is never what gives way: it stays whole
+    and first, the [TIME] line after it. At the default counts everything fits beside the longest
+    line a card can give. Set to fifty of each, the rest is cut to fit."""
+    from scripts import identity_card as ic
+    state = tmp_path / "sill-state"             # where the fixture has the hook look for a card
+    state.mkdir()
+    (state / "identity.json").write_text(json.dumps(
+        dict(name=wide * 200, person=wide * 200, charter_path="/" + wide * (ic.PATH_CAP - 1))), encoding="utf-8")
+    line = ic.session_line(state / "identity.json")
+    units = lambda text: len(text.encode("utf-16-le")) // 2
+    assert wide * ic.NAME_CAP in line and line.endswith(wide + ".")     # the longest line a card can give
+    count, asked = int(most or 5), int(most or 2) + 3       # the defaults: five memories, two conversations
+    rows = "\n".join(json.dumps(dict(
+        id=f"{number:08d}-0000-4000-8000-000000000000", type="semantic", score=round(0.9 - number / 100, 4),
+        importance=0.5, content=(f"Glaze note {number:02d}: the stoneware fires to cone six with a slow soak. " * 9)[:500]))
+        for number in range(count))
+    offered = printed(*(one(95 - number % 20, f"Which cone did we use for glaze test {number:02d}, and who logged it? ".ljust(197, "."),
+                            f"{number:08d}-1111-4222-8333-444455556666") for number in range(asked)))
+    settings = {"SILL_RECALL_MAX_MEMORIES": most, "SILL_RECALL_MAX_CONVERSATIONS": most} if most else {}
+    payload, calls = recall_hook(prompt=PROMPT, episodes=offered, settings=settings,
+                                 store_response=subprocess.CompletedProcess([], 0, rows, ""))
+    context = context_of(payload)
+    lines = context.split("\n")
+    assert lines[0] == line and context.count("[IDENTITY]") == 1        # whole, first, once
+    assert lines[1].startswith("[TIME] ")
+    assert units(context) <= 9500 < 10_000                              # the hook's cap, under the client's
+    memories = [row for row in lines if row.startswith("  ") and ". [semantic, " in row]
+    conversations = [row for row in lines if row.startswith("  ") and "[past conversation, " in row]
+    assert calls["episodes"] == [asked] and len(calls["store"]) == 1    # a full set of each was there to show
+    if most:
+        assert 0 < len(memories) < count        # memories gave way,
+        assert units(context) + units(memories[-1]) > 9500              # with no room left over for one more,
+        assert len(conversations) == 2          # after every conversation past the second had gone
+    else:
+        assert (len(memories), len(conversations)) == (5, 2)            # nothing had to give way
+    assert "[IDENTITY]" not in payload["systemMessage"] and wide * 10 not in payload["systemMessage"]
+
+
 # ---------------------------------------------------------------------------
 # sill conversations check
 # ---------------------------------------------------------------------------

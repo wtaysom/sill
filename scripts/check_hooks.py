@@ -20,8 +20,11 @@ done only for a hook whose own command names that same interpreter. The script
 gets a made-up event and an environment made here (scratch_environment): everything a
 hook writes goes to a temporary folder that is removed afterwards, and the one
 database address it is given is a folder of that temporary folder, where
-nothing listens. A command that is not Sill's is never started, and neither is
-any program that only a hook file names.
+nothing listens. Its home and its state folder are in that temporary folder
+too and the conversation search is switched off, so no started script can
+search a person's earlier conversations or read a person's identity card. A
+command that is not Sill's is never started, and neither is any program that
+only a hook file names.
 
 That shows that each script, and everything it imports, loads under that
 interpreter and ends cleanly. It does not show that a client runs the hook:
@@ -428,7 +431,7 @@ def scratch_environment(scratch):
     would write to her files or reach her store.
     """
     scratch = Path(scratch)
-    for name in ("work", "logs", "tmp", "home", "no-store"):
+    for name in ("work", "logs", "tmp", "home", "no-store", "state"):
         (scratch / name).mkdir()
     # A hook that did go looking for the store would be sent to a socket in this folder.
     (scratch / "instance.env").write_text(
@@ -442,6 +445,11 @@ def scratch_environment(scratch):
         SILL_INSTANCE_ENV_FILE=str(scratch / "instance.env"),       # so that no hook falls back to `docker exec`
         SILL_HEADLESS_TOOL="1",         # the hooks' own switch for a caller that is a tool: no clock, no recall
         SILL_WRITE_RECALL="0", SILL_INSIGHT_DETECT="0",
+        # Whatever the hooks come to do on such an event, a check can neither search a person's
+        # earlier conversations nor read a person's identity card. The scratch home holds no
+        # plugin and no card already; these two say so by the hooks' own settings as well.
+        SILL_EPISODIC_MEMORY_PATH="off",
+        SILL_STATE_DIR=str(scratch / "state"),
         PYTHONDONTWRITEBYTECODE="1")
     return env
 
