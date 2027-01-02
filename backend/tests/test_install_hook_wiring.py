@@ -37,7 +37,7 @@ from pathlib import Path
 import pytest
 
 from codex_loader import list_hooks, needs_codex
-from test_install_runtime import details, runtime  # noqa: F401  (fixture)
+from test_install_runtime import details, run, runtime  # noqa: F401  (fixture)
 from test_install_scope import REPO_ROOT, isolated_scope_docker, run_upgrade  # noqa: F401  (autouse fixture)
 
 TEMPLATE = REPO_ROOT / "plugin" / "codex.hooks.json.template"
@@ -797,8 +797,20 @@ def test_a_first_install_into_existing_claude_settings_is_one_plain_sentence(hom
         "    Optional follow-ups, in docs/onboarding/README.md: backfill with\n"
         "    consent, or schedule beats.\n"
         "\n"
-        "    To remove everything: ./uninstall.sh\n"
+        "    To remove Sill: ./uninstall.sh, which says what it leaves for you to remove by hand.\n"
         "    To wipe the db and re-seed: ./reset.sh\n")
+
+
+def test_uninstall_names_what_the_person_still_has_to_remove(runtime):
+    result = run(runtime, "uninstall.sh", "--yes", "--keep-data")
+    assert result.returncode == 0, details(result)
+    for item in ("mcpServers.sill", "mcp_servers.sill", "claude_desktop_config.json",
+                 "~/.claude/settings.json", ".claude/settings.local.json", "$CODEX_HOME/hooks.json",
+                 "~/.codex/hooks.json", ".codex/hooks.json", "plugin/hooks/", "interpreter", "every prompt",
+                 "~/.claude/CLAUDE.md", "<!-- sill:home-scope-ambient -->", "plugin/claude.home.md.template",
+                 "$SILL_STATE_DIR/identity.json", "$XDG_STATE_HOME/sill/identity.json",
+                 "~/.local/state/sill/identity.json"):
+        assert item in result.stdout
 
 
 def test_what_a_file_held_is_said_to_be_kept_only_of_the_file_as_it_was_written(home, monkeypatch, capsys):
@@ -911,6 +923,43 @@ def test_a_projects_hook_file_is_not_written_through_a_link_that_leads_out_of_th
         f"    {title}: memory server registered. Hooks NOT wired: {said} Replace that link with a file of the "
         f"project's own, or remove it, then run: ./install.sh --client {client} --hooks-for '{project}'")
     assert (project / file).parent.is_symlink() or (project / file).is_symlink()           # the link is as it was
+
+
+@pytest.mark.parametrize("client,project_file,home_file", [
+    ("codex", ".codex/hooks.json", ".codex/hooks.json"),
+    ("claude-code", ".claude/settings.local.json", ".claude/settings.json"),
+])
+def test_a_home_link_into_the_project_cannot_turn_project_wiring_into_home_wiring(
+        home, tmp_path, client, project_file, home_file):
+    project = tmp_path / "dot files"
+    project.mkdir()
+    connect(home, client)
+    link = home / home_file
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(project / project_file)
+    result = install(home, [client], hooks_for=project)
+    assert result.returncode == 0 and link.is_symlink() and not link.exists()
+    assert "only this project" not in result.stdout
+    assert "same file" in closing_of(result) and "Hooks NOT wired" in closing_of(result)
+    result = run_upgrade(["--hooks-for", str(project), "--hooks-only", "--force-hooks"],
+                         extra_env={"HOME": str(home)})
+    assert result.returncode != 0 and "same file" in result.stdout and not link.exists()
+
+
+def test_codex_home_at_the_project_is_never_a_project_only_destination(home, tmp_path):
+    project = tmp_path / "dot files"
+    folder = project / ".codex"
+    connect(home, "codex", codex_home=folder)
+    result = install(home, ["codex"], hooks_for=project, CODEX_HOME=str(folder))
+    assert not (folder / "hooks.json").exists() and "same file" in closing_of(result)
+    assert "only this project" not in result.stdout
+    install(home, ["codex"], scope="home", CODEX_HOME=str(folder))
+    before = (folder / "hooks.json").read_bytes()
+    result = install(home, ["codex"], hooks_for=project, CODEX_HOME=str(folder))
+    assert (folder / "hooks.json").read_bytes() == before
+    assert "same file" in closing_of(result) and "twice" not in result.stdout
+    assert "one of the two files" not in result.stdout
+    assert line_for(result, "Codex").count(str(folder / "hooks.json")) == 1
 
 
 def test_a_link_that_stays_inside_the_project_is_written_through(home, tmp_path):
@@ -1109,6 +1158,24 @@ def test_codex_lists_every_hook_twice_when_both_files_hold_them(home, tmp_path):
 
 
 # --- 6. a settings file Sill cannot parse, or with hooks switched off ---------------
+
+@pytest.mark.parametrize("number", ["0.1234567890123456789012345", "1e309", "-1e-400", "NaN"])
+def test_wiring_leaves_a_number_it_cannot_write_back_alone(home, number):
+    connect(home, "claude-code")
+    settings = home / ".claude/settings.json"
+    settings.parent.mkdir()
+    before = ('{"unrelated": [' + number + ']}\n').encode()
+    settings.write_bytes(before)
+    result = install(home, ["claude-code"], scope="home")
+    assert result.returncode == 0 and settings.read_bytes() == before
+    assert result.stdout.count("NOT WIRED:") == 1
+    assert f"NOT WIRED: {settings} holds a number Sill cannot write back" in result.stdout
+    assert "Hooks NOT wired" in closing_of(result)
+    settings.write_text('{"unrelated": [0.1, 1.25e-6]}')
+    install(home, ["claude-code"], scope="home")
+    assert json.loads(settings.read_text())["unrelated"] == [0.1, 1.25e-6]
+    assert len(sill_commands(settings)) == HOOK_COUNT
+
 
 def test_claude_settings_with_a_comment_are_named_with_the_line_and_left(home):
     """docs/hooks.md suggested commenting an entry out. The installer then stopped at step 9

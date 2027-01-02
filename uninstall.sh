@@ -87,12 +87,28 @@ else
   note "$plugin_link not present"
 fi
 
-# --- step 4: MCP entry warning -----------------------------------------------
-say "4/4: MCP entries — manual edit"
+# --- step 4: manual cleanup --------------------------------------------------
+say "4/4: What remains to remove by hand"
 cat <<'EOF'
   To finish uninstalling, remove the Sill entry for each client you connected.
 
     Claude Code      mcpServers.sill in ~/.claude.json
     Codex            mcp_servers.sill in ${CODEX_HOME:-$HOME/.codex}/config.toml
     Claude Desktop   mcpServers.sill in ~/Library/Application Support/Claude/claude_desktop_config.json
+
+  Remove Sill's hook entries too. Their commands point to the removed Python
+  interpreter, so a client can report a failed hook at every prompt. Look for
+  commands ending in plugin/hooks/<name>.py and keep other hooks intact.
+
+    Claude Code      ~/.claude/settings.json
+    Codex            $CODEX_HOME/hooks.json or, if unset, ~/.codex/hooks.json
+    Each project     .claude/settings.local.json and .codex/hooks.json in its folder
+
+  In ~/.claude/CLAUDE.md remove the Sill block that starts with
+  <!-- sill:home-scope-ambient -->. Compare it with plugin/claude.home.md.template
+  in this checkout to see where it ends. Keep any instructions you added after it.
+
+  If you made an identity card, keep it for a reinstall or remove it by hand.
+  Look in $SILL_STATE_DIR/identity.json if SILL_STATE_DIR was set, otherwise
+  in $XDG_STATE_HOME/sill/identity.json or, by default, ~/.local/state/sill/identity.json.
 EOF

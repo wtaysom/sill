@@ -2,6 +2,7 @@
 import argparse
 import copy
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import errno
 import json
 import os
@@ -140,7 +141,7 @@ def _repeated_line(text):
     return None
 
 
-def read_settings(dst):
+def read_settings(dst, *, for_write=False):
     """Return a settings file's text (None when there is no file) and the JSON object in it.
 
     A file that is not strict JSON (a comment, a trailing comma), that has the
@@ -152,8 +153,21 @@ def read_settings(dst):
     text = read_file(dst)
     if text is None or not text.strip():
         return text, {}
+
+    def number(token):
+        # Compare the value in the file with what json.dumps would put back.
+        # Comparing two floats here would miss rounding and underflow alike.
+        value = float(token)
+        try:
+            if Decimal(token) == Decimal(json.dumps(value, allow_nan=False)):
+                return value
+        except (InvalidOperation, ValueError):
+            pass
+        raise Unwritable(f"{dst} holds a number Sill cannot write back without changing its value.")
+
     try:
-        data = json.loads(text, object_pairs_hook=_unrepeated)
+        reader = number if for_write else float
+        data = json.loads(text, object_pairs_hook=_unrepeated, parse_float=reader, parse_constant=reader)
     except json.JSONDecodeError as exc:
         raise Unreadable(f"{dst} is not valid JSON: line {exc.lineno}, column {exc.colno} ({exc.msg}).") from None
     except _Repeated as exc:
@@ -546,6 +560,20 @@ def leads_out(dst, project):
     return None if real == root or root in real.parents else real
 
 
+def shared_home_file(dst, codex):
+    """Why a project write would also wire home hooks, or an empty string.
+
+    Resolve both ends even for a dangling link. For existing files also
+    compare their identities, since two hard links have different paths.
+    """
+    home = codex_home() / "hooks.json" if codex else Path.home() / ".claude/settings.json"
+    if os.path.realpath(dst) != os.path.realpath(home) and not _same_file(dst, home):
+        return ""
+    address = f" ({home})" if dst != home else ""
+    return (f"{dst} is the same file used for home hooks{address}. Changes there apply in every project. "
+            "Use separate files to wire just this project.")
+
+
 def refresh(template, dst, plugin, python, env_file, *, codex=False, dry=False, force=False, first_wiring=False,
             project=None):
     """Bring one hook file up to the template and return what happened to it.
@@ -573,8 +601,11 @@ def refresh(template, dst, plugin, python, env_file, *, codex=False, dry=False, 
         if outside is not None:
             raise LeadsOut(f"{dst} leads out of the project through a link, to {outside}. "
                            "Sill writes a project's hooks inside that project only, so it wrote nothing there.")
+        shared = shared_home_file(dst, codex)
+        if shared:
+            raise Unwritable(shared)
     rendered = render(template, plugin, python, env_file)
-    read_text, current = read_settings(dst)
+    read_text, current = read_settings(dst, for_write=True)
     current_text = read_text or ""
     if current.get("hooks") is False:
         print(f"{dst}: hooks=false; leaving disabled")

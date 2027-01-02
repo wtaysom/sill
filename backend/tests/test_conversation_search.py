@@ -409,6 +409,11 @@ def test_settings_that_do_not_switch_it_off_leave_it_on(tmp_path, settings):
 
 @pytest.mark.parametrize("settings,why", [
     ("not json", "not valid JSON"), ("", "not valid JSON"), ("[]", "does not hold a JSON object"),
+    ('{"enabledPlugins": {"other": false}, "enabledPlugins": {}}', "same key twice"),
+    ('{"other": {"nested": 1, "nested": 2}}', "same key twice"),
+    ('{"enabledPlugins": null}', "enabledPlugins is not in a shape Sill knows"),
+    ('{"enabledPlugins": {"other": 1}}', "enabledPlugins is not in a shape Sill knows"),
+    ('{"other": NaN}', "not valid JSON"),
     ('{"enabledPlugins": []}', "enabledPlugins is not in a shape Sill knows"),
     ('{"enabledPlugins": {"episodic-memory@superpowers-marketplace": "false"}}', "enabledPlugins is not in a shape Sill knows"),
     ('{"enabledPlugins": {"episodic-memory@superpowers-marketplace": null}}', "enabledPlugins is not in a shape Sill knows"),
@@ -427,6 +432,38 @@ def test_settings_that_cannot_be_read_for_certain_leave_the_search_off(tmp_path,
     said = lines_of(report)
     assert not works and f"Plugin:      CANNOT TELL: {path} is there and could not be read for certain" in said
     assert why in said and "Search:      not tried: there is no plugin command to ask" in said
+
+
+@pytest.mark.parametrize("payload", [{}, {"turn_id": "turn-1"}], ids=["claude", "codex"])
+def test_neither_client_sends_a_prompt_through_ambiguous_settings(prompt_hook, monkeypatch, tmp_path, payload):
+    project = tmp_path / "kiln"
+    record_plugin(tmp_path)
+    make_index(tmp_path)
+    settings = switch_in_claude_code(tmp_path, False)
+    settings.write_text(settings.read_text().rstrip()[:-1] + ', "enabledPlugins": {}}')
+    hook = hook_in(prompt_hook, monkeypatch, tmp_path, cwd=str(project), **payload)
+    runner = answering(NONE_FOUND)
+    monkeypatch.setattr(cs, "run_stopping_all", runner)
+    for override in (False, True):
+        if override:
+            switch_in_claude_code(tmp_path, True, project=project)
+        assert hook.search_episodic_memory(PROMPT) == []
+        assert not runner.calls and hook.conversation_fault is None
+        assert cs.find_plugin(env_for(tmp_path), project).where == str(settings)
+
+
+def test_a_relative_install_path_is_never_resolved_from_the_hooks_folder(tmp_path, monkeypatch):
+    root = record_plugin(tmp_path)
+    listing = cs.installed_plugins_file(env_for(tmp_path))
+    listing.write_text(listing.read_text().replace(str(root), str(root.relative_to(tmp_path))))
+    make_index(tmp_path)
+    for folder in (tmp_path, root):
+        monkeypatch.chdir(folder)
+        runner = answering(NONE_FOUND)
+        report, works = check.build_report(env_for(tmp_path), run=runner)
+        assert not works and not runner.calls
+        assert f"CANNOT TELL: {listing}" in lines_of(report)
+        assert "installPath is not a full path" in lines_of(report)
 
 
 @pytest.mark.skipif(not NOT_ROOT, reason="root reads a file whatever its mode")
@@ -1187,9 +1224,11 @@ def test_a_setting_that_names_nothing_is_said_by_the_hook(recall_hook, tmp_path)
     assert f"SILL_EPISODIC_MEMORY_PATH names a command that is not there ({gone})" in payload["systemMessage"]
 
 
-def test_the_hook_finds_the_plugin_by_itself_and_makes_no_search_without_an_index(prompt_hook, monkeypatch, tmp_path):
+@pytest.mark.parametrize("payload", [{}, {"turn_id": "turn-1"}], ids=["claude", "codex"])
+def test_the_hook_finds_the_plugin_by_itself_and_makes_no_search_without_an_index(
+        prompt_hook, monkeypatch, tmp_path, payload):
     root = record_plugin(tmp_path)
-    hook = hook_in(prompt_hook, monkeypatch, tmp_path)
+    hook = hook_in(prompt_hook, monkeypatch, tmp_path, **payload)
     asked = []
 
     def run(command, **kwargs):
@@ -1198,9 +1237,13 @@ def test_the_hook_finds_the_plugin_by_itself_and_makes_no_search_without_an_inde
 
     monkeypatch.setattr(cs, "run_stopping_all", run)
     assert hook.search_episodic_memory(PROMPT) == [] and not asked      # no index yet: nothing is started
-    assert hook.conversation_fault is None
     assert "no index yet" in hook.LOG_FILE.read_text()
-    assert not list(prompt_hook.log_dir.glob("conversation-search-*"))  # and nothing is written down for it
+    model, visible = hook.conversation_search_note("a-session")
+    for line in (model, visible):
+        assert "no index yet" in line and "sill conversations check" in line
+    assert hook.search_episodic_memory(PROMPT) == [] and not asked
+    assert hook.conversation_search_note("a-session") == ("", "")
+    assert not cs.read_hook_records(prompt_hook.log_dir)   # no failed command to report after a sync
     make_index(tmp_path)
     found = hook.search_episodic_memory(PROMPT)
     assert asked[0][0] == str(root / "cli" / "episodic-memory")
@@ -1320,6 +1363,40 @@ def test_the_longest_identity_line_full_memories_and_full_conversations_fit_the_
     assert "[IDENTITY]" not in payload["systemMessage"] and wide * 10 not in payload["systemMessage"]
 
 
+@pytest.mark.parametrize("prompt", [PROMPT, "hello"])
+def test_fixed_prompt_lines_fit_even_with_long_paths_and_wide_text(prompt_hook, monkeypatch, prompt):
+    from scripts import identity_card as ic
+
+    prompt_hook.state_dir.mkdir()
+    card = prompt_hook.state_dir / "identity.json"
+    card.write_text(json.dumps(dict(name=WIDE * ic.NAME_CAP, person=WIDE * ic.NAME_CAP,
+                                    charter_path="/" + WIDE * (ic.PATH_CAP - 1))))
+    hook = prompt_hook.head()
+    key = hook.hook_session_path_key("long-lines")
+    (prompt_hook.log_dir / f"response-patterns-last-{key}.json").write_text(
+        json.dumps({"warnings": [WIDE * 4000]}))
+    hook.build_time_header = lambda *a, **kw: ("[TIME] " + WIDE * 5000, "[TIME]")
+    hook.LOG_FILE = prompt_hook.log_dir / ("x" * 12000)
+    monkeypatch.setenv("SILL_EPISODIC_MEMORY_PATH", "/" + WIDE * 500)
+    monkeypatch.setattr(cs, "doc_place", lambda: "/" + WIDE * 5000)
+
+    def failed(*args, **kwargs):
+        hook.queries = types.SimpleNamespace(asked=1, failed=1, first="unavailable")
+        return []
+
+    hook.query_memories_vector = failed
+    result = prompt_hook.run(hook, dict(prompt=prompt, turn_id="turn-1", session_id="long-lines"))
+    context = context_of(result)
+    assert context.startswith(ic.session_line(card) + "\n[PATTERN CHECK")
+    assert "[TIME]" in context
+    if prompt == PROMPT:
+        assert "[RECALL UNAVAILABLE]" in context and "[CONVERSATION SEARCH UNAVAILABLE]" in context
+        assert "Do not open" in context
+    assert len(context.encode("utf-16-le")) // 2 <= hook.CONTEXT_CAP
+    pattern = context.split("\n", 1)[1].split("\n\n[TIME]", 1)[0]
+    assert hook._units(pattern) <= hook.NOTICE_ROOM
+
+
 # ---------------------------------------------------------------------------
 # sill conversations check
 # ---------------------------------------------------------------------------
@@ -1349,15 +1426,47 @@ def test_the_check_reports_a_working_setup_and_none_of_its_content(her_terminal,
         assert content not in out
 
 
+def test_the_check_compares_small_summaries_but_prints_no_results(her_terminal, monkeypatch, capsys):
+    a_working_home(her_terminal)
+    reads = []
+    read = cs.read_small
+
+    def observe(path, limit, **kwargs):
+        if str(path).endswith("-summary.txt"):
+            reads.append(limit)
+            return "The paint sample was late", ""
+        return read(path, limit, **kwargs)
+
+    monkeypatch.setattr(cs, "read_small", observe)
+    assert sill_cli.main(["conversations", "check"]) == 0
+    assert reads == [4096, 4096]
+    out = capsys.readouterr().out
+    assert "paint sample" not in out and GLAZE not in out
+    assert "4,096 bytes" in PAGE and "reads no conversation and no archived file" not in PAGE
+
+
 def test_the_check_with_no_plugin_gives_the_two_lines_to_type(tmp_path):
     report, works = check_in(tmp_path)
     said = lines_of(report)
     assert not works and "Plugin:      not installed" in said and "To add it: in Claude Code" in said
+    before = said.split("To add it:", 1)[0]
+    for phrase in ("The short version", "docs/conversation-search.md", "without asking", "Codex", "summaries"):
+        assert phrase in before
     assert "/plugin marketplace add obra/superpowers-marketplace" in said
     assert "/plugin install episodic-memory@superpowers-marketplace" in said
     assert "in a session you do not need to keep" in said and "docs/conversation-search.md" in said
     assert "Search:      not tried" in said
     assert not (tmp_path / ".config").exists()                  # looking made nothing
+
+
+def test_an_empty_index_needs_a_sync_even_if_the_probe_succeeds(her_terminal, capsys):
+    standing_in(record_plugin(her_terminal), NONE_FOUND)
+    make_index(her_terminal)
+    assert sill_cli.main(["conversations", "check"]) == 1
+    out = capsys.readouterr().out
+    assert "a search for a nonsense phrase ran and was read" in out
+    assert "It holds no conversation yet." in out and "sill conversations sync" in out
+    assert "Conversation search works." not in out
 
 
 def test_the_check_with_no_index_names_the_sync(tmp_path):
@@ -1413,7 +1522,7 @@ def test_the_check_for_a_plugin_installed_for_another_project(her_terminal, caps
     kiln.mkdir()
     root = record_plugin(her_terminal, scope="project", project=kiln)
     standing_in(root, NONE_FOUND)
-    make_index(her_terminal)
+    make_index(her_terminal, [("kiln", "claude", "2026-09-01T00:00:00Z")])
     report, works = check.build_report(env_for(her_terminal), fallback_dirs=(), project=her_terminal / "ledger")
     said = lines_of(report)
     assert not works and (f"Plugin:      installed for another project only: Claude Code records it for the "
@@ -1446,7 +1555,7 @@ def test_the_check_exits_zero_only_when_a_search_would_work(her_terminal, monkey
     standing_in(root, VECTOR)
     assert sill_cli.main(["conversations", "check"]) == 1            # installed, and no index yet
     assert "Conversation search would not work now." in capsys.readouterr().out
-    make_index(her_terminal)
+    make_index(her_terminal, [("kiln", "claude", "2026-09-01T00:00:00Z")])
     assert sill_cli.main(["conversations", "check"]) == 0
     monkeypatch.setenv("SILL_EPISODIC_MEMORY_PATH", "off")
     assert sill_cli.main(["conversations", "check"]) == 2

@@ -137,20 +137,37 @@ plugin's log; and whether a search runs from this terminal, and inside the
 time the hook allows. Under anything that is wrong it gives the step for
 that cause.
 
-The check reads no conversation and no archived file. From the index it
-takes a date and a count. If its own search fails it prints those lines of
-the plugin's error output that are error messages, with whatever stands
-between quotation marks taken out; it cannot answer for what the plugin
-itself puts into an error message. Its exit status is 0 only when a search
-works from the terminal, quickly enough for the hook, and the hook's last
-search did not fail; 1 when something is wrong; and 2 when the plugin is not
-installed, is installed for another project only, or the search is switched
-off.
+The check counts transcript files and looks at their dates. From the index
+it takes dates and counts. It also asks the plugin to search for a nonsense
+phrase. Both the check and the prompt hook read the results, including
+snippets. To avoid mistaking a summary for your words, they compare a
+quoted snippet with the summary file beside the archived conversation if
+that file is at most 4,096 bytes. Neither opens the archived transcript
+for that comparison. The check prints no results. The hook shows matching
+snippets, and neither shows the summary file's contents.
+
+On failure the check prints selected error lines from the plugin. It
+shortens paths under your home folder and removes text in straight quotes
+or backticks unless it looks like a single path, module name or code.
+A quoted identifier with digits or a hyphen can survive, as can unquoted
+prose. Read those lines before sharing them.
+
+The check returns 0 only when a search works from the terminal quickly
+enough for the hook and the hook's last search did not fail.
+An index with no conversations needs a sync even if
+the search command answers. The check returns 1 for that and other problems,
+and 2 when the plugin is absent, installed for another project only or
+switched off.
 
 `./verify.sh` runs this check as the last part of its fourth check, and
 never fails for it. It passes a search that works, says in one line that
 the plugin is not installed or the search is switched off, and otherwise
-prints the check's own lines under `TO DO`.
+prints the check's own lines under `TO DO`. It leaves out the plugin's own
+error messages. Run `sill conversations check` separately to see them.
+With `--hooks-for` it checks conversation search separately for each
+project you name. To repeat one of those checks, run
+`sill conversations check --project /path/to/project`. With no project,
+both commands check from the folder you run them in.
 
 Sill needs no setting for any of this. The prompt hook finds the plugin where
 Claude Code records it, each time it runs, so a plugin update changes nothing
@@ -215,9 +232,9 @@ summary of up to ten conversations for each place it reads from, and goes on
 doing so at every sync until it has worked through what is there; and that
 for Claude Code conversations it uses your Claude login, or an API key if
 one is set in your environment, so it counts against your usage either way.
-The plugin shows a short summary beside a search result. Sill does not use
-summaries: the lines Sill shows are the opening of what you typed, and a
-search works without any.
+The plugin can show a short summary beside a search result. Sill uses a
+summary only to check that it hasn't mistaken one for your words. A search
+works without summaries.
 
 To turn them off, the plugin reads one setting:
 
@@ -408,11 +425,13 @@ started in that project's folder. For Claude Code that folder is the one it
 gives hooks as the project; for Codex it is the folder the session is
 working in.
 
-If the record of installed plugins, or one of those settings files, is there
-and cannot be read for certain (it is not the JSON Claude Code writes, it
-may not be read, or what it says of the plugin is neither true nor false),
-Sill makes no search and says nothing under your prompts. `sill conversations
-check` says which file and why.
+When finding the plugin automatically, Sill checks the record and all the
+settings files above, even after it finds an explicit switch. If a file
+is present but unreadable, has invalid JSON or repeats a key in one object,
+neither client searches. The same goes for an `installPath` that is not a
+full path. If present, `enabledPlugins` must be an object with a true or
+false value for every entry. Sill says nothing under your prompts in these
+cases. `sill conversations check` says which file and why.
 
 To switch off only Sill's lines and leave the plugin running, set
 `SILL_EPISODIC_MEMORY_PATH=off` or `SILL_RECALL_MAX_CONVERSATIONS=0` for the
@@ -443,7 +462,11 @@ run, the hook says so in one line, to you and to your assistant:
 [sill] Conversation search could not run: `node` is not on the PATH this hook runs with. Run `sill conversations check` to see what to do. (A failure is said once a session.)
 ```
 
-That happens when the plugin's command is no longer where it was, when `node`
+If the plugin has no index yet, the line says so. A missing or zero-byte
+file counts as no index. The hook skips the search and leaves no failed
+command on record. Run `sill conversations sync` to build the index.
+
+The line also appears when the plugin's command has moved, when `node`
 cannot be found, when the plugin's index or a folder on the way to it cannot
 be read, when the search stops with an error, and when what it printed is
 neither a list of results nor the plugin's own "nothing found", whatever

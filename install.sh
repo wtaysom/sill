@@ -119,11 +119,10 @@ done
 if [[ "$SCOPE" == home && -n "$HOOKS_FOR" ]]; then
   cat >&2 <<EOF
 install.sh: --scope home and --hooks-for cannot be used together.
-  --scope home wires the hooks for every project, that one included. With
-  both, Codex lists every Sill hook twice and can run each one twice.
+  --scope home wires the hooks for every project, that one included.
+  With separate home and project files, Codex can run each hook twice.
   Nothing was installed or changed. Run this again with one of the two.
-  If an earlier install used both, remove the Sill entries from
-  $HOOKS_FOR/.codex/hooks.json.
+  To check an earlier install, run ./verify.sh --hooks-for "$HOOKS_FOR".
 EOF
   exit 2
 fi
@@ -434,13 +433,13 @@ step_hook_wiring() {
 
   local target covered total names
   target="$(cd "$HOOKS_FOR" && pwd)"
-  note "project scope target: $target (only this project gets the recall hook and the guards; the memory tools work in every project either way)"
+  note "project scope target: $target (the memory tools work in every project)"
   if (( want_codex )); then
     # Codex loads its home file in every project. Only when that file holds the whole
     # set is a second set here nothing but doubles. When it holds some of them, this
     # project still gets its file, and the closing lines name the hooks that are in both.
     read -r covered total names <<< "$(python3 "$SILL_DIR/scripts/check_hooks.py" covers "$codex_home/hooks.json" 2>/dev/null || printf '0 0 -')"
-    if [[ "$total" != 0 && "$covered" == "$total" ]]; then
+    if [[ "$total" != 0 && "$covered" == "$total" && ! "$target/.codex/hooks.json" -ef "$codex_home/hooks.json" ]]; then
       note "NOT WRITTEN: $target/.codex/hooks.json. $codex_home/hooks.json already holds all $total of Sill's hooks, and Codex loads that file in every project. With a second set here Codex would list each hook twice."
       if [[ -n "$HOOK_REPORT" ]]; then
         printf 'skipped\tcodex\tproject\t%s\t%s\n' "$target/.codex/hooks.json" \
@@ -526,7 +525,7 @@ EOF
     Optional follow-ups, in docs/onboarding/README.md: backfill with
     consent, or schedule beats.
 
-    To remove everything: ./uninstall.sh
+    To remove Sill: ./uninstall.sh, which says what it leaves for you to remove by hand.
     To wipe the db and re-seed: ./reset.sh
 EOF
   sill_path_note

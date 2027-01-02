@@ -321,25 +321,35 @@ else
   # search ran and was read; 2 when the plugin is not installed or the search is
   # switched off, where there is nothing to mend; and 1 when something is left
   # for the person to do or something failed, with its own lines saying what.
-  # It prints no conversation text. The search is optional, so no answer of
-  # this check fails verify.
-  conversation_status=0
-  conversation_said="$("$HOOK_PY" "$SILL_DIR/backend/sill_cli.py" conversations check 2>&1)" || conversation_status=$?
-  conversation_last="${conversation_said##*$'\n'}"
-  if [[ "$conversation_status" == 0 ]]; then
-    pass "conversation search works: \`sill conversations check\` ran a search and read its answer"
-  elif [[ "$conversation_status" == 2 && "$conversation_last" == "Conversation search is "* ]]; then
-    # Its own last line says which: not installed, switched off, or installed for another project only.
-    note "$conversation_last That is not a failure: conversation search is optional (docs/conversation-search.md)."
-  else
-    CONVERSATIONS_TO_DO=1
-    if [[ "$conversation_status" == 1 ]]; then
-      printf '  TO DO: conversation search needs something from you. What `sill conversations check` said:\n'
+  # A plugin error message can contain private text. Leave it for someone
+  # running the check on its own. The optional search never fails verify.
+  check_conversations() {
+    local conversation_status=0 conversation_said conversation_last
+    conversation_said="$("$HOOK_PY" "$SILL_DIR/backend/sill_cli.py" conversations check --no-plugin-errors "$@" 2>&1)" || conversation_status=$?
+    conversation_last="${conversation_said##*$'\n'}"
+    if [[ "$conversation_status" == 0 ]]; then
+      pass "conversation search works: \`sill conversations check\` ran a search and read its answer"
+    elif [[ "$conversation_status" == 2 && "$conversation_last" == "Conversation search is "* ]]; then
+      # Its own last line says which: not installed, switched off, or installed for another project only.
+      note "$conversation_last That is not a failure: conversation search is optional (docs/conversation-search.md)."
     else
-      # Not one of its three answers: the check itself did not run to its end.
-      printf '  TO DO: `sill conversations check` stopped before it finished (status %s), so conversation search was not checked. What it said:\n' "$conversation_status"
+      CONVERSATIONS_TO_DO=1
+      if [[ "$conversation_status" == 1 ]]; then
+        printf '  TO DO: conversation search needs something from you. What `sill conversations check` said:\n'
+      else
+        # Not one of its three answers: the check itself did not run to its end.
+        printf '  TO DO: `sill conversations check` stopped before it finished (status %s), so conversation search was not checked. What it said:\n' "$conversation_status"
+      fi
+      printf '%s\n' "$conversation_said" | sed -e 's/^\(.\)/      \1/'
     fi
-    printf '%s\n' "$conversation_said" | sed -e 's/^\(.\)/      \1/'
+  }
+  if (( ${#HOOK_PROJECTS[@]} )); then
+    for project in "${HOOK_PROJECTS[@]}"; do
+      note "Conversation search for $project"
+      check_conversations --project="$project"
+    done
+  else
+    check_conversations
   fi
 fi
 

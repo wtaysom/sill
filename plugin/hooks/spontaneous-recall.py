@@ -110,7 +110,10 @@ LONG_MESSAGE_CHARS = 2000  # past this a typed message is recalled for passage b
 # Claude Code replaces a hook's additionalContext over 10,000 characters with a file path
 # and a 2,000-character preview, and does not ask the model to read the file. Stay under.
 CONTEXT_CAP = 9500
-NOTICE_ROOM = 3000  # the most a pattern check may take of it
+# Limits in UTF-16 units. Even with no rows left to drop, all five parts
+# and their separators must fit. A full card takes fewer than 1,300 units.
+IDENTITY_ROOM, NOTICE_ROOM, TIME_ROOM = 1300, 3000, 1000
+STORE_ROOM, SEARCH_ROOM = 1200, 2900
 # Conversation search through the episodic-memory plugin (optional). Where the plugin
 # and its index are is decided at each search, in scripts/conversation_search.py.
 _conversation_module_fault = None
@@ -182,10 +185,12 @@ def typed_body(prompt: str) -> str:
 
 
 def squeeze(text: str, room: int = NOTICE_ROOM) -> str:
-    """A one-time notice cut to `room` characters, so it cannot push the context over the cap."""
-    if len(text) <= room:
+    """Shorten a notice without splitting a pair of UTF-16 units."""
+    if len(text) <= room and _units(text) <= room:
         return text
-    return text[:room - 40].rstrip() + " … [cut to fit the hook's context]"
+    ending = " … [cut to fit the hook's context]"
+    prefix = text[:room].encode("utf-16-le", "surrogatepass")[:2 * (room - _units(ending))]
+    return prefix.decode("utf-16-le", "ignore") + ending
 
 
 def _units(text: str) -> int:
@@ -225,7 +230,7 @@ def store_note(found, shown):
                   "may be missing.")
         reason = "full text could not be fetched; previews are shown."
         line += " " + (reason.capitalize() if failed else reason)
-    return f"{block}\nLog: {LOG_FILE}", f"{line} See {LOG_FILE} for details."
+    return squeeze(f"{block}\nLog: {LOG_FILE}", STORE_ROOM), f"{line} See {LOG_FILE} for details."
 
 
 def _passage_rows(prompt, deadline):
@@ -647,6 +652,10 @@ def search_episodic_memory(query: str) -> list[dict]:
                 _SILL_LOG_DIR, client, outcome, paused=conversation_paused, now=came_back, project=project)
             return []
         if outcome.skipped:
+            if outcome.skipped == "no-index" and key:
+                # Tell the session once. No command failed, so leave no failure
+                # record that would still need clearing after the first sync.
+                conversation_fault = outcome
             why = {"no-index": "the plugin has no index yet",
                    "paused": "paused for this session after a search that did not finish in time",
                    "busy": "another prompt of this session is searching now",
@@ -1154,7 +1163,8 @@ except Exception:
 # and of the [TIME] line, and never in the person's own summary. It is there whenever the
 # hook speaks (a greeting included) and is counted against the context cap before any memory
 # is. First, because a client that shortens a long hook text keeps its beginning.
-_identity = identity_header()
+_identity = squeeze(identity_header(), IDENTITY_ROOM)
+time_header = squeeze(time_header, TIME_ROOM)
 
 
 def _identity_first(context: str) -> str:
@@ -1258,6 +1268,7 @@ log(f"Found {len(conversations)} conversations")
 # A search that is switched on and could not run is said once a session, where the
 # store's own failure line goes.
 conversation_note, conversation_alert = conversation_search_note(_sid)
+conversation_note = squeeze(conversation_note, SEARCH_ROOM)
 
 # Keep what is printed under the harness's cap before anything is counted as shown.
 note, alert = store_note(bool(memories), bool(memories))

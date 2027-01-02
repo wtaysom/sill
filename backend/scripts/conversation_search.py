@@ -244,10 +244,12 @@ _WHY = {
     "too-large": "it is too large to be what it should be",
     "not-text": "it is not text",
     "not-json": "it is not valid JSON",
+    "duplicate-key": "it has the same key twice in one object",
     "not-object": "it does not hold a JSON object",
     "bad-plugins": "its list of plugins is not in a shape Sill knows",
     "bad-entry": "its entry for the plugin is not in a shape Sill knows",
-    "bad-switch": "what it says under enabledPlugins is not in a shape Sill knows",
+    "relative-install": "installPath is not a full path",
+    "bad-switch": "enabledPlugins is not in a shape Sill knows. It must be an object with only true or false values",
     "no-home": "its home folder could not be worked out",
     "bad-path": "it is not a path",
 }
@@ -317,13 +319,30 @@ def read_small(path: object, limit: int, *, own: bool = False) -> tuple[str | No
         os.close(descriptor)
 
 
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _unique_keys(pairs: list) -> dict:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise _DuplicateKey
+    return data
+
+
+def _invalid_constant(value: str):
+    raise ValueError  # NaN and Infinity are not JSON
+
+
 def _read_object(path: object, limit: int = MAX_SETTINGS_BYTES, *, own: bool = False) -> tuple[dict | None, str]:
     """(the JSON object in a file, ""), or (None, one word for why not)."""
     text, why = read_small(path, limit, own=own)
     if text is None:
         return None, why
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
+    except _DuplicateKey:
+        return None, "duplicate-key"
     except (ValueError, RecursionError):
         return None, "not-json"
     return (data, "") if isinstance(data, dict) else (None, "not-object")
@@ -402,8 +421,10 @@ def install_records(env: Mapping[str, str] | None = None) -> tuple[list[dict], s
             return [], "bad-entry"
         found = []
         for entry in entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("installPath"), str) or not entry["installPath"]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("installPath"), str):
                 return [], "bad-entry"
+            if not Path(entry["installPath"]).is_absolute():
+                return [], "relative-install"
             scope = "user" if old_format and "scope" not in entry else entry.get("scope")
             project = entry.get("projectPath")
             if scope in SCOPES_ONE_PROJECT:
@@ -426,28 +447,24 @@ def plugin_switch(key: str, env: Mapping[str, str] | None = None,
     True for on, False for off, as the first file that lists the plugin has it
     (see settings_files); None when none lists it, which counts as on. When a
     file that is there cannot be read for certain (it is not a regular file, it
-    is not JSON, its `enabledPlugins` is not a table, or what it says of this
-    plugin is neither true nor false) the answer is (None, that file, one word
-    for why): the caller then makes no search, because the file may be the one
-    that switches the plugin off.
+    is not JSON, or its `enabledPlugins` is not a table of booleans) the
+    answer is (None, that file, one word for why). The caller then makes no
+    search, because the file may be the one that switches the plugin off.
     """
+    # Keep the first explicit switch, but check every applicable file for ambiguity.
+    choice = None, "", ""
     for path in settings_files(env, project):
         data, why = _read_object(path)
         if data is None:
             if why == "missing":
                 continue
             return None, str(path), why
-        listed = data.get("enabledPlugins")
-        if listed is None:
-            continue
-        if not isinstance(listed, dict):
+        listed = data.get("enabledPlugins", {})
+        if not isinstance(listed, dict) or not all(isinstance(value, bool) for value in listed.values()):
             return None, str(path), "bad-switch"
-        if key not in listed:
-            continue
-        if not isinstance(listed[key], bool):
-            return None, str(path), "bad-switch"
-        return listed[key], str(path), ""
-    return None, "", ""
+        if choice[0] is None and key in listed:
+            choice = listed[key], str(path), ""
+    return choice
 
 
 def _version(root: Path, recorded: object = None) -> str:
@@ -1233,6 +1250,8 @@ def fault_reason(outcome: Outcome) -> str:
     plugin = outcome.plugin
     why = why_words(outcome.why) if outcome.why else ""
     cause = _CAUSE_WORDS.get(outcome.cause)
+    if outcome.skipped == "no-index":
+        return "the plugin has no index yet"
     if outcome.fault == "gone":
         where = one_line(outcome.detail) or "the recorded place"
         if plugin is not None and plugin.source == "setting":

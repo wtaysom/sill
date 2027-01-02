@@ -33,11 +33,10 @@ is a SQLite file opened read-only, the newest date and a count. From the
 plugin's log, when syncs started and that they finished. From the hook's
 record, only the fields the hook writes there, each checked for the shape the
 hook gives it: a time, words from a short list, numbers, and paths. From the
-search, whether it answered, and if it failed, those lines of the plugin's
-error stream that are error messages, with whatever stands between quotation
-marks taken out. It reads no conversation and no archived file. It cannot
-promise what the plugin itself puts into an error message; it prints no line
-that is not one.
+search, whether it answered. The reader compares snippets with small summary
+files beside the archived conversations. It prints neither. On failure the
+standalone check can show filtered error messages. They can still contain
+private text, so verify.sh asks for the report without them.
 
 `sync` runs the plugin's own sync now, in the foreground, so that what was
 said today can be found today. It leaves the plugin's summaries out (they are
@@ -598,12 +597,16 @@ def _plugin_section(report: Report, env: Mapping[str, str], plugin: cs.Plugin, p
     else:
         report.say("Plugin", "not installed (Claude Code has no record of episodic-memory in "
                              f"{cs.installed_plugins_file(env)})")
+        report.note(f'Before installing, read “The short version” in {DOC} to decide what to exclude '
+                    'before the plugin copies conversations without asking (you cannot exclude a single '
+                    'Codex project) and whether to turn off summaries that count against your Claude usage.')
         report.mend(*_install_steps(), lead="To add it")
     return False
 
 
 def build_report(env: Mapping[str, str] | None = None, *, run=None,
-                 fallback_dirs: Sequence[str] = cs.NODE_FALLBACK_DIRS, project: object = None) -> tuple[Report, bool]:
+                 fallback_dirs: Sequence[str] = cs.NODE_FALLBACK_DIRS, project: object = None,
+                 show_plugin_errors: bool = True) -> tuple[Report, bool]:
     """The report, and whether conversation search works: here, and for the hook when it last tried.
 
     `project` is the folder of the project the check is about (the hook uses
@@ -667,9 +670,10 @@ def build_report(env: Mapping[str, str] | None = None, *, run=None,
         if indexed is None:
             report.note(f"Its dates could not be read ({unread_why}); the search below says whether it works.")
         elif not indexed or not any(count for _latest, count in indexed.values()):
+            works = False
             report.note("It holds no conversation yet.")
             if plugin.state == "found":
-                report.note(f"To fill it now: {SYNC_COMMAND}")
+                report.mend(SYNC_COMMAND, lead="To fill it now")
     elif state == "none":
         works = False
         empty = " (a file is there with nothing in it)" if why == "empty" else ""
@@ -760,8 +764,10 @@ def build_report(env: Mapping[str, str] | None = None, *, run=None,
                 report.say("Search", f"FAILED: {cs.fault_reason(outcome)} (after {took:.1f} s)")
                 # The query was the nonsense phrase above. Only lines that are error messages are shown.
                 words = plugin_words(outcome.stderr, str(cs.home_dir(env)))
-                if words:
+                if words and show_plugin_errors:
                     report.note(f"The plugin's own words: {words}")
+                elif words:
+                    report.note("Run `sill conversations check` to see the plugin's own error message.")
                 lead, steps = _search_steps(outcome, plugin)
                 report.mend(*steps, lead=lead)
             elif outcome.skipped:
@@ -792,7 +798,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     except OSError:
         project = None
     try:
-        report, works = build_report(project=project)
+        report, works = build_report(project=project, show_plugin_errors=not args.no_plugin_errors)
     except Exception as error:      # build_report says what it can; this is for what it could not foresee
         print(f"sill conversations check: the check itself failed ({type(error).__name__}), so it can say "
               "nothing about conversation search. Report this to the Sill project.", file=sys.stderr)
@@ -882,11 +888,13 @@ def build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser(
         "check",
         help="Say whether conversation search can work here and what the prompt hook last met, and how to "
-             "mend what is wrong. It reads no conversation; of the plugin's error output it prints only lines "
-             "that are error messages. Exits 0 only if a search would work, inside the time the hook allows, "
+             "mend what is wrong. It checks search results against small summary files and prints neither. "
+             "Exits 0 only if a search would work, inside the time the hook allows, "
              "and the hook's last one did not fail; 1 if something is wrong; 2 if the plugin is not "
              "installed, is installed for another project only, or the search is switched off.")
     check.add_argument("--project", metavar="DIR", help=project_help)
+    check.add_argument("--no-plugin-errors", action="store_true",
+                       help="Leave the plugin's own error messages out of the report. They can contain private text.")
     check.set_defaults(func=_cmd_check)
     sync = sub.add_parser(
         "sync",

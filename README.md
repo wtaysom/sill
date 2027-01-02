@@ -382,11 +382,15 @@ the `config.toml` that Codex reads. Every prompt
 in every project then pays for a recall, and work in any project can reach
 the one store.
 
-Use one or the other. With both, Codex lists every Sill hook twice and can
-run each one twice. The installer stops if you give it both flags, and it
-leaves out a project's Codex file when your home file already holds all of
-Sill's hooks. If the home file holds only some of them, the project still
-gets its file, and the last lines name the hooks that are then in both.
+Use one or the other. With both, in two separate files, Codex lists every
+Sill hook twice and can run each one twice. The installer stops if you
+give it both flags, and it leaves out a project's Codex file when your
+home file already holds all of Sill's hooks. If the home file holds only
+some of them, the project still gets its file, and the last lines name
+the hooks that are then in both. A project's hook file that turns out to
+be your home file, reached through a link or a `CODEX_HOME` set to the
+project's own folder, is not written as a project's, and the installer
+says so.
 
 Codex runs a new or changed hook only after you approve it. Open Codex,
 type `/hooks` and trust the Sill hooks (in the desktop app: Review hooks,
@@ -397,8 +401,9 @@ If a hook file already holds hooks of your own, the installer adds Sill's
 and keeps yours as they are. If a Codex file holds Sill hooks from an
 earlier install that differ from this version's, or commands that name
 Sill's hook scripts in some other form, the installer leaves it alone and
-says so. A file it cannot read as JSON, or one that has the same key twice
-in one object, is named with the line, and nothing in it is changed. A
+says so. A file it cannot read as JSON, one that has the same key twice
+in one object, or one that holds a number it could not write back exactly
+is named with the line, and nothing in it is changed. A
 home hook file that is a link stays a link: the file it points to gets the
 hooks. A project's hook file is never written through a link that leads out
 of the project. A file it cannot write, or one marked read-only, is named

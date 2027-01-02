@@ -172,8 +172,8 @@ class HookFile:
     path: Path
     scope: str                      # home or project
     project: object = None          # the project folder, for a project's file
-    state: str = "absent"           # absent, unreadable, outside (a project's file that leads out of it) or read
-    problem: str = ""               # why it is unreadable or outside
+    state: str = "absent"           # absent, unreadable, outside, shared with home, or read
+    problem: str = ""               # why the file was skipped
     placed: list = field(default_factory=list)      # Sill's hooks, under the event Sill wires each under
     misplaced: list = field(default_factory=list)   # Sill's hooks, under some other event
     elsewhere: list = field(default_factory=list)   # the same form, for a Sill hook script in another folder
@@ -203,6 +203,10 @@ def read_hook_file(client, path, scope, template, plugin, project=None):
             found.state = "outside"
             found.problem = f"{found.path} leads out of the project through a link, to {outside}."
             return found
+        found.problem = wiring.shared_home_file(found.path, client == "codex")
+        if found.problem:
+            found.state = "shared"   # counted at home, never a second set to remove
+            return found
     try:
         text, data = wiring.read_settings(found.path)
     except wiring.Unreadable as exc:
@@ -219,6 +223,8 @@ def read_hook_file(client, path, scope, template, plugin, project=None):
     for event, entries in (hooks or {}).items():
         for group, entry in enumerate(entries):
             for index, hook in enumerate(entry.get("hooks", [])):
+                if hook.get("type") != "command":
+                    continue
                 reading = wiring.read_command(hook.get("command", ""), names, plugin)
                 if reading is None:
                     continue
@@ -747,11 +753,15 @@ def check(args):
         for found in mine:
             if found.state in ("unreadable", "outside"):
                 to_do.append(f"{title}: {found.problem} Sill did not read it, and cannot tell whether its hooks are in it.")
+            elif found.state == "shared":
+                to_do.append(f"{title}: {found.problem}")
             elif found.refuses:
                 to_do.append(f"{title}: {found.off}, so the installer adds no hooks to that file. "
                              "Remove that entry to let it.")
             elif found.off and not found.placed and found.scope == "home":
                 to_do.append(f"{title}: {found.off}. Hooks added to {found.path} will not run until that is changed.")
+            if found.scope == "project" and found.off and not found.refuses and home.placed and not home.off:
+                to_do.append(f"{found.off}, so in {found.project} {title} runs none of the hooks in {home.path}.")
         for found in mine:
             if not found.placed:
                 to_do.extend(side_notes(found, title, template, plugin))
@@ -922,7 +932,9 @@ def banner(args):
                 if found.state in ("unreadable", "outside"):
                     extra.append(f"{found.problem} This install left that file alone.")
                 continue
-            if found.state == "outside" or outcome == "outside":
+            if found.state == "shared":
+                refused.append(found.problem)
+            elif found.state == "outside" or outcome == "outside":
                 refused.append(f"{detail or found.problem} Replace that link with a file of the project's own, "
                                f"or remove it, then run: {again}")
             elif found.state == "unreadable":

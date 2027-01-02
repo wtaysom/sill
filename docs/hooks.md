@@ -235,11 +235,12 @@ own "nothing found", whatever status the command ended with. The line
 names `sill conversations check`. The model's line also tells it not to
 open the plugin's own files to find out why: a conversation that holds
 certain strings from them is left out of the plugin's index for good.
-Every such failure goes to the log. A plugin that is not installed, is
-installed for another project only, is switched off in Claude Code, or
-has no index yet (a file with nothing in it is no index) is not a failure
-and adds nothing; neither does a record or settings file of Claude Code's
-that cannot be read for certain, which `sill conversations check` reports.
+Every such failure goes to the log. If the plugin has no index yet (the
+file is missing or empty), the hook skips the search and says so once a
+session. It leaves no failed command on record. A plugin that is absent,
+installed for another project only or switched off adds nothing. The hook
+also stays silent when Claude Code's record or settings are ambiguous.
+`sill conversations check` names the file and says why.
 
 A failure is said once a session. A search that does not finish in its
 allowance (`SILL_RECALL_CONVERSATION_SECONDS`) is stopped, and the hook
@@ -728,10 +729,12 @@ of the markup avoids that.
 **Output size.** Claude Code replaces a hook's context over 10,000
 characters with a file path and a 2,000-character preview, and does
 not ask the model to open the file. The hook keeps its context under
-9,500: conversations past the second are dropped from the end, then
-memories from the end, then the first two conversations, and a
-pattern check is cut to 3,000. The hook never drops the `[IDENTITY]`
-and `[TIME]` lines. Only what was printed is journalled for
+9,500 UTF-16 units. A character outside the basic multilingual plane
+counts as two. A pattern check gets at most 3,000 units. The hook bounds
+the time and failure lines too, so even very long paths leave room for
+the full identity line and both warnings. To fit the remaining space it
+drops conversations past the second from the end, then memories from the
+end, then the first two conversations. Only what was printed is journalled for
 `track-reuse` and counted as shown.
 
 **The headless gate.** `claude --print` (SDK/headless) invocations
@@ -1660,6 +1663,13 @@ client it was run for:
   later `install.sh --hooks-for` re-run (and `upgrade.sh --hooks-for`
   does the same merge).
 
+If a project's hook file and the client's home hook file lead to the
+same file, Sill leaves it alone on a project install or upgrade. This can
+happen even before the file exists, for example when the home file is a
+link into the project or `CODEX_HOME` is the project's own `.codex`.
+Changes there would reach every project. Give the two files separate
+locations before wiring hooks just for this project.
+
 `--scope home` (`./install.sh --scope home`) is the other option:
 hooks go into `~/.claude/settings.json` and `~/.codex/hooks.json`
 (`$CODEX_HOME/hooks.json` when `CODEX_HOME` is set, the directory Codex
@@ -1680,7 +1690,9 @@ and in an environment of its own, so that nothing a hook writes reaches
 your log folder or the store; that shows the script ends cleanly, and
 not that a client runs the hook. It always reads the home files. It reads
 a project's files only when the project is named:
-`./verify.sh --hooks-for <project>`.
+`./verify.sh --hooks-for <project>`. For each project you name it checks
+conversation search there too and reports a project switch that turns off
+the home hooks. Only entries of type `command` count as Sill hooks.
 
 Some hooks (`track-verification`, `check-agreement`,
 `check-corrections`, `precompact-snapshot`, `goodnight-checkpoint`)

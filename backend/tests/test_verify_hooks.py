@@ -697,6 +697,17 @@ def test_a_script_that_hangs_is_stopped_at_the_limit_sill_gives_it(home, tmp_pat
 
 # --- what the files say, read and not run --------------------------------------------
 
+def test_a_prompt_entry_with_a_command_is_not_a_command_hook(home):
+    connect(home, "claude-code")
+    settings = wire(home, "claude-code")["claude-code"]
+    data = json.loads(settings.read_text())
+    data["hooks"]["UserPromptSubmit"][0]["hooks"][0]["type"] = "prompt"
+    settings.write_text(json.dumps(data))
+    result = check(home)
+    assert "9 of the 10 Sill hooks are registered (not there: spontaneous-recall)" in result.stdout
+    assert "pass:" not in result.stdout
+
+
 def test_a_hook_under_an_event_the_client_does_not_have_is_not_counted(home):
     """With UserPromptSubmit renamed UserPromptSubmitTypo the first version said '10 of 10 Sill
     hooks registered, and each one ran on a test event.' Claude Code never runs that hook."""
@@ -1055,6 +1066,24 @@ def test_hooks_switched_off_in_the_client_are_not_a_pass(home):
     assert f"TO DO: {config} has hooks = false under [features], so Codex runs none of the hooks in {written['codex']}." in result.stdout
 
 
+def test_a_project_can_turn_off_home_hooks_without_having_hooks_of_its_own(home, tmp_path):
+    connect(home, "claude-code", "codex")
+    written = wire(home, "claude-code", "codex")
+    trust(home, written["codex"])
+    project = tmp_path / "red tiles"
+    settings, config = project / ".claude/settings.json", project / ".codex/config.toml"
+    settings.parent.mkdir(parents=True)
+    config.parent.mkdir()
+    settings.write_text('{"disableAllHooks":true}')
+    config.write_text("[features]\nhooks = false\n")
+    result = check(home, "--hooks-for", str(project), "--hooks-for", str(home.parent))
+    assert result.returncode == TO_DO
+    for switch, path in [(settings, written["claude-code"]), (config, written["codex"])]:
+        assert any("TO DO" in line and str(switch) in line and str(path) in line
+                   for line in result.stdout.splitlines())
+    assert check(home).returncode == SOUND
+
+
 def test_the_switch_in_an_empty_file_is_not_said_to_keep_hooks_from_being_added(home, tmp_path):
     """With "disableAllHooks": true and no hooks yet the first version said 'no hooks can be added
     there'. The installer does add them, and leaves the switch as it is."""
@@ -1085,6 +1114,22 @@ def test_hooks_false_is_said_as_what_keeps_the_installer_out(home):
     result = check(home)
     assert (f'  TO DO: Claude Code: {settings} has "hooks": false, so the installer adds no hooks to that file. '
             "Remove that entry to let it.\n") in result.stdout
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_one_file_with_two_addresses_is_counted_once_and_kept(home, tmp_path, link):
+    project = tmp_path / "dot files"
+    connect(home, "codex")
+    hooks = wire(home, "codex", project=project)["codex"]
+    alias = home / ".codex/hooks.json"
+    if link == "symlink":
+        alias.symlink_to(hooks)
+    else:
+        alias.hardlink_to(hooks)
+    result = check(home, "--hooks-for", str(project))
+    assert result.stdout.count("all 10 Sill hooks are registered") == 1
+    assert "same file" in result.stdout and "one of the two files" not in result.stdout
+    assert "twice" not in result.stdout
 
 
 def test_codex_is_said_to_list_twice_only_the_hooks_that_are_in_both_of_the_files_it_loads(home, tmp_path):
@@ -1293,6 +1338,38 @@ def test_verify_says_in_one_line_that_conversation_search_is_not_in_use(runtime)
             "conversation search\n") in skipped.stdout
 
 
+def test_verify_keeps_the_sync_step_for_an_empty_index(runtime):
+    from test_conversation_search import NONE_FOUND, make_index, record_plugin, standing_in
+    _, home, _ = runtime
+    assert run(runtime, "install.sh", "--no-seed").returncode == 0
+    standing_in(record_plugin(home), NONE_FOUND)
+    make_index(home)
+    result = slow(runtime, "verify.sh", "--no-seed")
+    assert result.returncode == 0, details(result)
+    assert ASKED_AND_SAID in result.stdout
+    assert "It holds no conversation yet." in result.stdout and "sill conversations sync" in result.stdout
+    assert "All checks passed." not in result.stdout
+
+
+def test_verify_checks_conversation_search_in_each_named_project(runtime):
+    from test_conversation_search import make_index, record_plugin, standing_in
+    _, home, _ = runtime
+    assert run(runtime, "install.sh", "--no-seed").returncode == 0
+    first, second = home / "red tiles", home / "blue tiles"
+    first.mkdir()
+    second.mkdir()
+    root = record_plugin(home, scope="project", project=first)
+    standing_in(root, "", 1)
+    make_index(home, [("tile", "claude", "2026-09-01T00:00:00Z")])
+    result = slow(runtime, "verify.sh", "--no-seed", "--hooks-for", str(first), "--hooks-for", str(second))
+    assert result.returncode == 0, details(result)
+    out = result.stdout
+    assert out.index(f"Conversation search for {first}") < out.index("Search:      FAILED")
+    assert out.index("Search:      FAILED") < out.index(f"Conversation search for {second}")
+    assert out.index(f"Conversation search for {second}") < out.index("installed for another project only")
+    assert out.rstrip().endswith("conversation search still needs something from you: see TO DO under check 4.")
+
+
 def test_verify_passes_a_conversation_search_that_works_and_lists_what_one_that_does_not_still_needs(runtime):
     from test_conversation_search import NONE_FOUND, a_working_home, standing_in
     checkout, home, env = runtime
@@ -1304,7 +1381,7 @@ def test_verify_passes_a_conversation_search_that_works_and_lists_what_one_that_
     assert "  pass: conversation search works: `sill conversations check` ran a search and read its answer\n" in works.stdout
     assert "TO DO" not in works.stdout and works.stdout.rstrip().endswith("All checks passed.")
 
-    standing_in(root, "", 1)                        # the plugin's search now stops with an error
+    standing_in(root, "", 1, 'Error: "tile-381" the paint sample was late\n')
     broken = slow(runtime, "verify.sh", "--no-seed")
     assert broken.returncode == 0, details(broken)          # and verify does not fail for it
     assert "  FAIL:" not in details(broken) and "=== Check 6/6" in broken.stdout
@@ -1312,6 +1389,8 @@ def test_verify_passes_a_conversation_search_that_works_and_lists_what_one_that_
     # The check's own lines, each set in under the heading, with its steps and its last word.
     assert all(line.startswith("      ") for line in said.splitlines() if line)
     assert "      Search:      FAILED: the plugin's search stopped with exit status 1" in said
+    assert "tile-381" not in details(broken) and "paint sample" not in details(broken)
+    assert "Run `sill conversations check` to see the plugin's own error message." in said
     assert "What to do: " in said
     assert said.rstrip().endswith("      Conversation search would not work now. Mend what is marked above, "
                                   "then run this check again.")
